@@ -61,6 +61,7 @@ add_library(libvec
     src/exec/operators.cpp
     src/exec/join_operators.cpp
     src/exec/plan_lowering.cpp
+    src/exec/plan_serializer.cpp
     src/sql/lexer.cpp
     src/sql/parser.cpp
     src/sql/binder.cpp

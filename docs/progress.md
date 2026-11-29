@@ -133,3 +133,13 @@
 - Added `OperatorMetrics`, `PlanProfile`, and `FormatExplainAnalyze` in `include/vec/exec/telemetry.hpp` using lock-free `std::atomic<uint64_t>` counters shared across worker clones.
 - Instrumented `PipelineExecutor`, `SeqScanSource` (morsels processed & row groups skipped), `FilterOperator`, `ProjectOperator`, `CustomFilterOperator`, `HashJoinSource`, and `LazySinkSource` (`HashAggregate` / `StreamAggregate` / `Sort` emitted rows).
 - Added `QueryEngine::ExplainAnalyzeSql(sql)` and `tests/test_telemetry.cpp` verifying `EXPLAIN ANALYZE` output at 1 and 4 threads.
+
+---
+
+## Milestone 10.2: JSON Plan Serialization & Replay
+**Status:** Complete
+
+### Completed
+- Implemented `SerializePhysicalPlanJson` and `DeserializePhysicalPlanJson` (`include/vec/exec/plan_serializer.hpp`, `src/exec/plan_serializer.cpp`) supporting all 10 `opt::PhysicalOp` variants, all `opt::ScalarExpr` nodes, `AggExpr`, `SortKey`, `output_names`, and `limit`.
+- Added `QueryEngine::DumpPlanJson` and `QueryEngine::ExecutePlanJson` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) for deterministic plan replay isolated from optimizer latency.
+- Added lossless round-trip and SQL replay tests in `tests/test_plan_serializer.cpp`.

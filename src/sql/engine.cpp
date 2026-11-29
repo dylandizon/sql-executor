@@ -7,6 +7,7 @@
 
 #include "opt/optimizer/optimizer.hpp"
 #include "vec/exec/plan_lowering.hpp"
+#include "vec/exec/plan_serializer.hpp"
 #include "vec/sql/binder.hpp"
 #include "vec/sql/parser.hpp"
 
@@ -82,6 +83,24 @@ std::string QueryEngine::ExplainAnalyzeSql(std::string_view sql) const {
                                 num_threads_, &profile);
     (void)qr;
     return exec::FormatExplainAnalyze(profile);
+}
+
+std::string QueryEngine::DumpPlanJson(std::string_view sql) const {
+    auto stmt = ParseSql(sql);
+    Binder binder(catalog_);
+    auto bound = binder.Bind(stmt);
+
+    opt::Optimizer optimizer(catalog_.OptCatalog());
+    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    return exec::SerializePhysicalPlanJson(opt_res.best_plan, bound.output_names, bound.limit);
+}
+
+SqlExecutionResult QueryEngine::ExecutePlanJson(std::string_view json_str) const {
+    auto dp = exec::DeserializePhysicalPlanJson(std::string(json_str));
+    SqlExecutionResult res;
+    res.column_names = std::move(dp.output_names);
+    res.result = exec::ExecutePlan(catalog_, dp.plan, dp.limit, {}, num_threads_);
+    return res;
 }
 
 std::string QueryEngine::FormatResult(const SqlExecutionResult& res, size_t max_rows) {
