@@ -204,3 +204,14 @@
 - Recorded measured cost-ranking correlation results in `docs/calibration_report.md` (Spearman $\rho$ improved from `0.3721` to `0.7650`, `+0.3929`, with fit $R^2 = 0.9910$).
 - Added unit tests in `tests/test_cost_correlation.cpp` (`CostCorrelationTest.SpearmanRankCorrelationExact`, `CostCorrelationTest.CalibratedSpearmanImprovesOverDefault`, `CostCorrelationTest.CliCalibrateReportCommand`).
 - Verified `61/61` CTest tests pass across `asan-ubsan`, `tsan`, and `release`.
+
+---
+
+## Milestone 12.1: Hot-Path Kernel Optimization (Prefetching & Branchless Compaction)
+**Status:** Complete
+
+### Completed
+- Replaced data-dependent branches in `FilterCompareInt64_Scalar`, `FilterCompareInt64Const_Scalar`, `FilterCompareFloat64_Scalar`, and `FilterCompareFloat64Const_Scalar` (`src/expr/simd_ops.cpp`) with branchless selection compaction (`out_sel[out_cnt] = idx; out_cnt += static_cast<size_t>(match);`).
+- Added a branchless typed gather fast-path in `ColumnVector::Compact` (`src/vector/column_vector.cpp`) when `validity_.IsAllValid()` is true (`uint64_t` / `StringView` / `uint8_t`).
+- Added batched chunk-row hashing (`ComputeChunkRowHash`), zero-allocation probing (`ProbeChunkRowWithHash`), and lookahead `__builtin_prefetch` (`PrefetchSlot`) in `HashJoinBuildSink` / `HashJoinSource::NextChunk` (`include/vec/exec/join_operators.hpp`, `src/exec/join_operators.cpp`).
+- Verified `61/61` CTest tests pass in `release`; `BM_FilterCompareInt64/0` improved from `2864 ns` (`357.5 M/s`) to `1103 ns` (`1.01 G/s`, `2.6x` speedup), `BM_Filter/5` from `682 us` to `445 us`, and `BM_Filter/25` from `899 us` to `643 us`.

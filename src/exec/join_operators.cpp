@@ -439,6 +439,61 @@ size_t HashJoinBuildSink::ProbeRow(const std::vector<vector::ScalarValue>& probe
     return out_matches.size();
 }
 
+uint64_t HashJoinBuildSink::ComputeChunkRowHash(const vector::DataChunk& chunk, size_t row,
+                                                const std::vector<size_t>& key_cols,
+                                                bool& out_has_null) {
+    uint64_t h = 0;
+    out_has_null = false;
+    for (size_t kc : key_cols) {
+        const auto& col = chunk.Column(kc);
+        if (!col.IsValid(row)) {
+            out_has_null = true;
+            return 0;
+        }
+        uint64_t kh = 0;
+        if (col.Type() == vector::DataType::kInt64) {
+            const int64_t v = col.Data<int64_t>()[row];
+            kh = storage::HyperLogLog::HashInt64(v);
+        } else {
+            kh = HashScalar(col.GetValue(row));
+        }
+        h ^= kh + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    }
+    return h;
+}
+
+size_t HashJoinBuildSink::ProbeChunkRowWithHash(const vector::DataChunk& chunk, size_t row,
+                                                const std::vector<size_t>& key_cols,
+                                                uint64_t hash,
+                                                std::vector<size_t>& out_matches) const {
+    out_matches.clear();
+    if (rows_.empty()) {
+        return 0;
+    }
+    const size_t slot = HashSlot(hash);
+    for (size_t idx = head_[slot]; idx != std::numeric_limits<size_t>::max(); idx = next_[idx]) {
+        if (row_hashes_[idx] != hash) continue;
+        bool eq = true;
+        for (size_t i = 0; i < key_cols.size(); ++i) {
+            const auto& col = chunk.Column(key_cols[i]);
+            if (col.Type() == vector::DataType::kInt64) {
+                const auto* b_ptr = std::get_if<int64_t>(&rows_[idx][key_indices_[i]]);
+                if (!b_ptr || *b_ptr != col.Data<int64_t>()[row]) {
+                    eq = false;
+                    break;
+                }
+            } else if (CompareJoinKeys(col.GetValue(row), rows_[idx][key_indices_[i]]) != 0) {
+                eq = false;
+                break;
+            }
+        }
+        if (eq) {
+            out_matches.push_back(idx);
+        }
+    }
+    return out_matches.size();
+}
+
 // ============================================================================
 // HashJoinSource
 // ============================================================================
@@ -477,7 +532,7 @@ bool HashJoinSource::NextChunk(vector::DataChunk& out) {
     size_t out_row = 0;
     const size_t right_ncols = build_sink_->Columns().size();
     const auto& build_rows = build_sink_->Rows();
-    std::vector<vector::ScalarValue> pkeys(probe_key_indices_.size());
+    constexpr size_t kPrefetchDist = 8;
 
     while (out_row < vector::kVectorSize) {
         if (probe_row_ >= probe_chunk_.Size()) {
@@ -486,16 +541,35 @@ bool HashJoinSource::NextChunk(vector::DataChunk& out) {
                 break;
             }
             probe_chunk_.Flatten();
+            const size_t psize = probe_chunk_.Size();
+            probe_hashes_.resize(psize);
+            probe_has_null_.resize(psize);
+            for (size_t r = 0; r < psize; ++r) {
+                bool is_null = false;
+                probe_hashes_[r] = HashJoinBuildSink::ComputeChunkRowHash(
+                    probe_chunk_, r, probe_key_indices_, is_null);
+                probe_has_null_[r] = is_null ? 1 : 0;
+            }
+            const size_t warm_prefetch = std::min(kPrefetchDist, psize);
+            for (size_t r = 0; r < warm_prefetch; ++r) {
+                if (!probe_has_null_[r]) {
+                    build_sink_->PrefetchSlot(probe_hashes_[r]);
+                }
+            }
             probe_row_ = 0;
             match_cursor_ = 0;
             current_matches_.clear();
         }
 
         if (match_cursor_ == 0 && current_matches_.empty()) {
-            for (size_t i = 0; i < probe_key_indices_.size(); ++i) {
-                pkeys[i] = probe_chunk_.Column(probe_key_indices_[i]).GetValue(probe_row_);
+            const size_t pf_idx = probe_row_ + kPrefetchDist;
+            if (pf_idx < probe_chunk_.Size() && !probe_has_null_[pf_idx]) {
+                build_sink_->PrefetchSlot(probe_hashes_[pf_idx]);
             }
-            build_sink_->ProbeRow(pkeys, current_matches_);
+            if (!probe_has_null_[probe_row_]) {
+                build_sink_->ProbeChunkRowWithHash(probe_chunk_, probe_row_, probe_key_indices_,
+                                                   probe_hashes_[probe_row_], current_matches_);
+            }
             if (current_matches_.empty()) {
                 if (join_type_ == opt::JoinType::kLeft) {
                     EmitJoinedRow(out, out_row++, probe_chunk_, probe_row_, nullptr, right_ncols);

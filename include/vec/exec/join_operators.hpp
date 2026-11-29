@@ -110,6 +110,27 @@ public:
     size_t ProbeRow(const std::vector<vector::ScalarValue>& probe_keys,
                     std::vector<size_t>& out_matches) const;
 
+    /// Computes hash and NULL-key flag directly from a flattened DataChunk row.
+    static uint64_t ComputeChunkRowHash(const vector::DataChunk& chunk, size_t row,
+                                        const std::vector<size_t>& key_cols,
+                                        bool& out_has_null);
+
+    /// Issues a software prefetch for the hash bucket corresponding to `hash`.
+    void PrefetchSlot(uint64_t hash) const noexcept {
+        if (!head_.empty()) {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(&head_[HashSlot(hash)], 0, 1);
+#else
+            (void)hash;
+#endif
+        }
+    }
+
+    /// Probes the hash table using a precomputed hash without allocating a key vector.
+    size_t ProbeChunkRowWithHash(const vector::DataChunk& chunk, size_t row,
+                                 const std::vector<size_t>& key_cols, uint64_t hash,
+                                 std::vector<size_t>& out_matches) const;
+
 private:
     static constexpr uint64_t kFibMul = 11400714819323198485ULL;
 
@@ -157,6 +178,8 @@ private:
     std::vector<vector::DataType> output_types_;
 
     vector::DataChunk probe_chunk_;
+    std::vector<uint64_t> probe_hashes_;
+    std::vector<uint8_t> probe_has_null_;
     size_t probe_row_{0};
     std::vector<size_t> current_matches_;
     size_t match_cursor_{0};
