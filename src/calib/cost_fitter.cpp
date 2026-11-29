@@ -144,12 +144,17 @@ FitResult FitCostWeights(const std::vector<CalibrationSample>& samples) {
         }
     }
 
-    // 1. cpu_tuple_cost from StreamAggregate: y ≈ in_r * cpu_tuple_cost
-    w.cpu_tuple_cost = FitSlopeThroughOrigin(sagg_pts, w.cpu_tuple_cost);
+    // 1. cpu_tuple_cost & seq_io_cost_per_row from SeqScan + StreamAggregate:
+    // Cap cpu_tuple_cost to at most 25% of SeqScan's per-row cost when SeqScan samples exist,
+    // so StreamAggregate/Sort overhead cannot inflate SeqScan/IndexScan predictions.
+    const double sagg_slope = FitSlopeThroughOrigin(sagg_pts, w.cpu_tuple_cost);
+    const double seq_total =
+        FitSlopeThroughOrigin(seq_pts, w.seq_io_cost_per_row + w.cpu_tuple_cost);
+    w.cpu_tuple_cost = seq_pts.empty() ? sagg_slope : std::min(sagg_slope, 0.25 * seq_total);
+    w.cpu_tuple_cost = std::max(kMinWeight, w.cpu_tuple_cost);
     w.cpu_project_cost = std::max(kMinWeight, 0.5 * w.cpu_tuple_cost);
 
     // 2. seq_io_cost_per_row from SeqScan: y ≈ in_r * (seq_io + cpu_tuple)
-    const double seq_total = FitSlopeThroughOrigin(seq_pts, w.seq_io_cost_per_row + w.cpu_tuple_cost);
     w.seq_io_cost_per_row = std::max(kMinWeight, seq_total - w.cpu_tuple_cost);
 
     // 3. index_lookup_overhead & random_io_cost_per_row from IndexScan

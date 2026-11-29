@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "vec/calib/calibrator.hpp"
+#include "vec/calib/correlation.hpp"
 #include "vec/calib/cost_fitter.hpp"
 #include "vec/sql/tpch_benchmark.hpp"
 #include "vec/storage/loader.hpp"
@@ -55,6 +56,7 @@ void CliRunner::PrintHelp(std::ostream& out) {
         << "  .benchmark tpch          Run supported TPC-H queries and print timing table\n"
         << "  .calibrate               Run isolated operator calibration microbenchmarks\n"
         << "  .calibrate_fit [<file>]  Run calibration, fit CostModel weights, emit JSON\n"
+        << "  .calibrate_report        Compare default vs. calibrated cost-ranking correlation\n"
         << "  .load_cost_config <file> Load calibrated CostModel JSON into QueryEngine\n"
         << "  .threads <N>             Set worker thread count (0 = hardware_concurrency)\n"
         << "  .tables                  List registered tables and row counts\n"
@@ -139,6 +141,11 @@ bool CliRunner::HandleLine(const std::string& raw, std::ostream& out) {
         } else {
             out << json_str << "\n";
         }
+        return true;
+    }
+    if (line == ".calibrate_report") {
+        auto report = calib::EvaluateCostCorrelation();
+        out << calib::FormatCorrelationReport(report);
         return true;
     }
     if (line.rfind(".load_cost_config ", 0) == 0) {

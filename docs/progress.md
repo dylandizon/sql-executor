@@ -193,3 +193,14 @@
 - Implemented `EstimateLocalCostWithWeights` and `OptimizeWithWeights` (`include/vec/calib/calibrated_optimizer.hpp`, `src/calib/calibrated_optimizer.cpp`) to re-extract minimum-cost physical plans from `opt::Memo` under calibrated `CostWeights` (disabling premature default-cost pruning during exploration).
 - Added `SetCostWeights`, `ClearCostWeights`, `LoadCostConfig`, and `GetCostWeights` to `QueryEngine` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) and wired `.load_cost_config <file>` / `--cost-config <file>` into `CliRunner` and `vec-sql` (`src/cli/cli_runner.cpp`, `src/cli/main.cpp`).
 - Added integration tests in `tests/test_cost_loading.cpp` (`CostLoadingTest.CalibratedWeightsChangeOptimizerPlanCostAndChoice`, `CostLoadingTest.QueryEngineAndCliLoadCostConfigEndToEnd`), passing in `release` and `asan-ubsan`.
+
+---
+
+## Milestone 11.4: Cost-Ranking Correlation Report & Verification
+**Status:** Complete
+
+### Completed
+- Implemented `SpearmanRankCorrelation`, `EvaluateCostCorrelation`, and `FormatCorrelationReport` (`include/vec/calib/correlation.hpp`, `src/calib/correlation.cpp`) and wired `.calibrate_report` into `CliRunner` (`src/cli/cli_runner.cpp`).
+- Recorded measured cost-ranking correlation results in `docs/calibration_report.md` (Spearman $\rho$ improved from `0.3721` to `0.7650`, `+0.3929`, with fit $R^2 = 0.9910$).
+- Added unit tests in `tests/test_cost_correlation.cpp` (`CostCorrelationTest.SpearmanRankCorrelationExact`, `CostCorrelationTest.CalibratedSpearmanImprovesOverDefault`, `CostCorrelationTest.CliCalibrateReportCommand`).
+- Verified `61/61` CTest tests pass across `asan-ubsan`, `tsan`, and `release`.

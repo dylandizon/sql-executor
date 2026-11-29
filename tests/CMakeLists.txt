@@ -14,6 +14,7 @@ add_executable(vec_tests
     test_calibration.cpp
     test_cost_fitter.cpp
     test_cost_loading.cpp
+    test_cost_correlation.cpp
 )
 
 target_link_libraries(vec_tests

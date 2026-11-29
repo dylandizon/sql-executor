@@ -71,6 +71,7 @@ add_library(libvec
     src/calib/calibrator.cpp
     src/calib/cost_fitter.cpp
     src/calib/calibrated_optimizer.cpp
+    src/calib/correlation.cpp
 )
 
 if(VEC_SQL_DECIMAL_AS_INT64)
