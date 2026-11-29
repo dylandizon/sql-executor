@@ -248,3 +248,13 @@
   - **SF=1 Q6:** `314.99 ms` -> `340.94 ms` -> `307.25 ms` -> `349.21 ms` (memory-bandwidth bound).
   - **SF=5 (30M rows) Q1:** `5034.72 ms` -> `3950.80 ms` -> `3557.44 ms` -> **`3075.65 ms`** (`1.64x` speedup on 8T).
   - **SF=5 (30M rows) Q6:** `1640.06 ms` -> `1715.97 ms` -> `1975.27 ms` -> `1858.37 ms`.
+
+---
+
+## Milestone 12.4: Final Benchmark Report, `README.md` & Full Sanitizer Sign-Off
+**Status:** Complete
+
+### Completed
+- Published `docs/benchmark_report.md` covering Scalar vs. SIMD kernels, M12.1/M12.2 hot-path and late-materialization speedups, `VEC_VECTOR_SIZE` tuning (`1024` vs. `2048`), SF=1 single-core targets with `EXPLAIN ANALYZE` bottleneck evidence, 1 vs. N-core scaling (SF=1 & SF=5), and uncalibrated vs. calibrated `libopt` cost rankings (`Spearman: 0.3721 -> 0.7650`, `R^2 = 0.9910`).
+- Published `README.md` with architecture summary, build/test instructions (`./scripts/check.sh` / `.\scripts\check.ps1`), CLI flags and dot-commands, and benchmark/profiling commands.
+- Verified final pass across `asan-ubsan`, `tsan`, and `release` presets: **63/63** CTest tests passed cleanly.
