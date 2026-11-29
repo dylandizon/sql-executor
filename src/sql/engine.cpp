@@ -69,6 +69,21 @@ std::string QueryEngine::ExplainSql(std::string_view sql) const {
     return exec::ExplainPlan(catalog_, bound.logical_plan, opt_res.best_plan);
 }
 
+std::string QueryEngine::ExplainAnalyzeSql(std::string_view sql) const {
+    auto stmt = ParseSql(sql);
+    Binder binder(catalog_);
+    auto bound = binder.Bind(stmt);
+
+    opt::Optimizer optimizer(catalog_.OptCatalog());
+    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+
+    exec::PlanProfile profile;
+    auto qr = exec::ExecutePlan(catalog_, opt_res.best_plan, bound.limit, BuildHooks(bound),
+                                num_threads_, &profile);
+    (void)qr;
+    return exec::FormatExplainAnalyze(profile);
+}
+
 std::string QueryEngine::FormatResult(const SqlExecutionResult& res, size_t max_rows) {
     const size_t ncols = res.column_names.size();
     const size_t nrows = std::min(res.result.TotalRows(), max_rows);

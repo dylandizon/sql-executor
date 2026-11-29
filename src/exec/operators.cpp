@@ -243,8 +243,10 @@ SeqScanSource::SeqScanSource(std::shared_ptr<storage::Table> table,
 }
 
 std::unique_ptr<SourceOperator> SeqScanSource::CreateWorkerSource() {
-    return std::make_unique<SeqScanSource>(table_, col_indices_, output_cols_, zone_predicates_,
-                                           morsel_state_);
+    auto w = std::make_unique<SeqScanSource>(table_, col_indices_, output_cols_, zone_predicates_,
+                                             morsel_state_);
+    w->SetMetrics(metrics_);
+    return w;
 }
 
 bool SeqScanSource::CanPruneRowGroup(const storage::RowGroup& rg) const noexcept {
@@ -318,8 +320,14 @@ bool SeqScanSource::AdvanceMorsel() {
         if (CanPruneRowGroup(rg)) {
             if (local_m == 0) {
                 morsel_state_->row_groups_skipped.fetch_add(1, std::memory_order_relaxed);
+                if (metrics_) {
+                    metrics_->row_groups_skipped.fetch_add(1, std::memory_order_relaxed);
+                }
             }
             continue;
+        }
+        if (metrics_) {
+            metrics_->morsels_processed.fetch_add(1, std::memory_order_relaxed);
         }
         cur_rg_ = rg_idx;
         cur_row_ = start;
@@ -356,7 +364,9 @@ FilterOperator::FilterOperator(const opt::ScalarExprPtr& predicate,
       evaluator_(expr::CompiledExpr::Compile(predicate, schema_cols_, schema_types_)) {}
 
 std::unique_ptr<PushOperator> FilterOperator::Clone() const {
-    return std::make_unique<FilterOperator>(predicate_, schema_cols_, schema_types_);
+    auto c = std::make_unique<FilterOperator>(predicate_, schema_cols_, schema_types_);
+    c->SetMetrics(metrics_);
+    return c;
 }
 
 void FilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {
@@ -379,7 +389,9 @@ CustomFilterOperator::CustomFilterOperator(FilterFn fn, std::vector<opt::ColumnI
       schema_types_(std::move(schema_types)) {}
 
 std::unique_ptr<PushOperator> CustomFilterOperator::Clone() const {
-    return std::make_unique<CustomFilterOperator>(fn_, schema_cols_, schema_types_);
+    auto c = std::make_unique<CustomFilterOperator>(fn_, schema_cols_, schema_types_);
+    c->SetMetrics(metrics_);
+    return c;
 }
 
 void CustomFilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {
@@ -462,10 +474,14 @@ ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
 }
 
 std::unique_ptr<PushOperator> ProjectOperator::Clone() const {
+    std::unique_ptr<PushOperator> c;
     if (!is_expr_mode_) {
-        return std::make_unique<ProjectOperator>(input_cols_, input_types_, output_cols_);
+        c = std::make_unique<ProjectOperator>(input_cols_, input_types_, output_cols_);
+    } else {
+        c = std::make_unique<ProjectOperator>(input_cols_, input_types_, items_, output_cols_);
     }
-    return std::make_unique<ProjectOperator>(input_cols_, input_types_, items_, output_cols_);
+    c->SetMetrics(metrics_);
+    return c;
 }
 
 void ProjectOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {

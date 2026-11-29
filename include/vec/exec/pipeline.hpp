@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "opt/common/types.hpp"
+#include "vec/exec/telemetry.hpp"
 #include "vec/vector/data_chunk.hpp"
 #include "vec/vector/types.hpp"
 
@@ -40,6 +41,12 @@ public:
     /// source sharing the same underlying morsel dispatcher.
     virtual bool SupportsParallel() const noexcept { return false; }
     virtual std::unique_ptr<SourceOperator> CreateWorkerSource() { return nullptr; }
+
+    void SetMetrics(std::shared_ptr<OperatorMetrics> m) noexcept { metrics_ = std::move(m); }
+    const std::shared_ptr<OperatorMetrics>& Metrics() const noexcept { return metrics_; }
+
+protected:
+    std::shared_ptr<OperatorMetrics> metrics_;
 };
 
 /// Stateless/streaming push operator inside a pipeline (e.g., Filter, Project).
@@ -52,6 +59,12 @@ public:
 
     /// Returns a thread-local clone with independent scratch buffers.
     virtual std::unique_ptr<PushOperator> Clone() const { return nullptr; }
+
+    void SetMetrics(std::shared_ptr<OperatorMetrics> m) noexcept { metrics_ = std::move(m); }
+    const std::shared_ptr<OperatorMetrics>& Metrics() const noexcept { return metrics_; }
+
+protected:
+    std::shared_ptr<OperatorMetrics> metrics_;
 };
 
 /// Pipeline breaker / sink at the tail of a pipeline (e.g., HashAggregate, Sort, ResultCollector).
@@ -66,6 +79,12 @@ public:
     virtual bool SupportsParallel() const noexcept { return false; }
     virtual std::unique_ptr<SinkOperator> CreateLocalSink() const { return nullptr; }
     virtual void MergeLocalSink(SinkOperator& /*local*/) {}
+
+    void SetMetrics(std::shared_ptr<OperatorMetrics> m) noexcept { metrics_ = std::move(m); }
+    const std::shared_ptr<OperatorMetrics>& Metrics() const noexcept { return metrics_; }
+
+protected:
+    std::shared_ptr<OperatorMetrics> metrics_;
 };
 
 /// Terminal sink collecting output chunks into a QueryResult, with optional LIMIT.

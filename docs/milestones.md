@@ -100,13 +100,26 @@ Derived from [prd.md](prd.md). Each milestone is a self-contained work package s
 **Exit gate:** Q9, Q12, Q18 and Q19 match the oracle at SF=0.1 and SF=1. TSan, ASan and UBSan are clean.
 
 ## M10: Observability — `EXPLAIN ANALYZE`, CLI & Benchmark Suite
-**Scope**
-- `EXPLAIN ANALYZE`: per-operator actual rows, wall time, SIMD or scalar path, and morsel stats.
-- Full CLI: `.explain`, `.explain_analyze`, `.benchmark tpch`, `.threads`, and a JSON plan dump/load for plan replay.
-- Google Benchmark suite for Filter, HashJoin and HashAggregate, plus full TPC-H queries.
-- `perf stat` scripts for IPC, cache misses and branch misses (Linux only; skipped elsewhere).
+Split into four sub-milestones (M10.1–M10.4):
 
-**Exit gate:** `.benchmark tpch` runs every supported query and prints a validated results table. Plans can be replayed from JSON.
+### M10.1: Operator Telemetry & `EXPLAIN ANALYZE`
+- Per-operator execution metrics (`actual_rows`, `wall_time_ns`, `simd_backend`, `morsels_processed`, `row_groups_skipped`) collected thread-safely across `PipelineExecutor`.
+- `QueryEngine::ExplainAnalyzeSql(sql)` printing the physical plan annotated with estimated vs. actual rows, wall time, SIMD/scalar path, and morsel stats.
+- **Exit gate:** Unit tests verify `EXPLAIN ANALYZE` row counts and timings at 1 and 4 threads under ASan/UBSan and TSan.
+
+### M10.2: JSON Plan Serialization & Replay
+- JSON serializer/deserializer (`nlohmann::json`) for `opt::PhysicalPlanNodePtr` (all 10 `PhysicalOp` variants, `ScalarExpr`, `AggExpr`, `SortKey`).
+- `QueryEngine::DumpPlanJson(sql)` and `QueryEngine::ExecutePlanJson(json_str)` for deterministic plan replay isolated from optimizer latency.
+- **Exit gate:** Lossless JSON plan round-trip tests pass and replayed plans produce identical results.
+
+### M10.3: Full CLI (`.explain_analyze`, `.benchmark tpch`, `.dump_plan`, `.replay_plan`)
+- Extend `vec-sql` with `.explain_analyze <sql>`, `.benchmark tpch` (runs Q1, Q3, Q5, Q6, Q9, Q10, Q12, Q14, Q18, Q19 and prints a validated results/timing table), `.dump_plan <file> <sql>`, and `.replay_plan <file>`.
+- **Exit gate:** `.benchmark tpch` runs every supported query and prints a validated results table; CLI plan dump/replay works end-to-end.
+
+### M10.4: Google Benchmark Suite & `perf stat` Scripts
+- Google Benchmark suite covering `Filter`, `HashJoin`, `HashAggregate`, and full TPC-H queries.
+- `scripts/perf_tpch.sh` running `perf stat` (IPC, L1/LLC cache misses, branch mispredictions) on Linux (skipped elsewhere).
+- **Exit gate:** Benchmark suite compiles and runs cleanly; all presets (`asan-ubsan`, `tsan`, `release`) pass.
 
 ## M11: Cost Calibration Harness
 **Scope**

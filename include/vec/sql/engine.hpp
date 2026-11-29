@@ -25,6 +25,7 @@ public:
 
     SqlExecutionResult ExecuteSql(std::string_view sql) const;
     std::string ExplainSql(std::string_view sql) const;
+    std::string ExplainAnalyzeSql(std::string_view sql) const;
 
     /// Formats a SqlExecutionResult as an aligned ASCII table.
     static std::string FormatResult(const SqlExecutionResult& res, size_t max_rows = 100);

@@ -466,8 +466,10 @@ HashJoinSource::HashJoinSource(std::unique_ptr<SourceOperator> probe_source,
 }
 
 std::unique_ptr<SourceOperator> HashJoinSource::CreateWorkerSource() {
-    return std::make_unique<HashJoinSource>(probe_source_->CreateWorkerSource(), build_sink_,
-                                            join_type_, probe_key_indices_, residual_condition_);
+    auto w = std::make_unique<HashJoinSource>(probe_source_->CreateWorkerSource(), build_sink_,
+                                              join_type_, probe_key_indices_, residual_condition_);
+    w->SetMetrics(metrics_);
+    return w;
 }
 
 bool HashJoinSource::NextChunk(vector::DataChunk& out) {

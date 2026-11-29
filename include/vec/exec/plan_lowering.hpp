@@ -9,6 +9,7 @@
 #include "vec/catalog/catalog.hpp"
 #include "vec/exec/operators.hpp"
 #include "vec/exec/pipeline.hpp"
+#include "vec/exec/telemetry.hpp"
 
 namespace vec::exec {
 
@@ -50,6 +51,7 @@ public:
     struct LoweredPlan {
         std::shared_ptr<Pipeline> root_pipeline;
         std::shared_ptr<ResultCollectorSink> collector;
+        std::shared_ptr<PlanProfile> profile;
     };
 
     LoweredPlan Lower(const opt::PhysicalPlanNodePtr& physical_plan,
@@ -65,7 +67,8 @@ QueryResult ExecutePlan(const catalog::Catalog& catalog,
                         const opt::PhysicalPlanNodePtr& physical_plan,
                         std::optional<size_t> limit = std::nullopt,
                         const LoweringHooks& hooks = {},
-                        size_t num_threads = 1);
+                        size_t num_threads = 1,
+                        PlanProfile* out_profile = nullptr);
 
 /// Formats a logical plan tree and an optimized physical plan tree (with estimated rows & cost).
 std::string ExplainPlan(const catalog::Catalog& catalog,

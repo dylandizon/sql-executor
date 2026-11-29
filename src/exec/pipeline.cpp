@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <stdexcept>
 
 #include "vec/exec/thread_pool.hpp"
@@ -83,6 +84,7 @@ namespace {
 
 void RunWorkerLoop(SourceOperator& src, std::vector<std::unique_ptr<PushOperator>>& ops,
                    SinkOperator& sink, ResultCollectorSink* collector) {
+    using Clock = std::chrono::steady_clock;
     vector::DataChunk chunk;
     chunk.Initialize(src.OutputTypes());
 
@@ -91,21 +93,60 @@ void RunWorkerLoop(SourceOperator& src, std::vector<std::unique_ptr<PushOperator
         stage_chunks[i].Initialize(ops[i]->OutputTypes());
     }
 
-    while (src.NextChunk(chunk)) {
+    const auto& src_m = src.Metrics();
+    const auto& sink_m = sink.Metrics();
+
+    while (true) {
+        bool has_next = false;
+        if (src_m) {
+            auto t0 = Clock::now();
+            has_next = src.NextChunk(chunk);
+            auto dt = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count());
+            src_m->wall_time_ns.fetch_add(dt, std::memory_order_relaxed);
+            if (has_next) {
+                src_m->actual_rows.fetch_add(chunk.Size(), std::memory_order_relaxed);
+            }
+        } else {
+            has_next = src.NextChunk(chunk);
+        }
+        if (!has_next) {
+            break;
+        }
         if (chunk.Empty()) {
             continue;
         }
         vector::DataChunk* cur = &chunk;
         for (size_t i = 0; i < ops.size(); ++i) {
             stage_chunks[i].Reset();
-            ops[i]->Execute(*cur, stage_chunks[i]);
+            const auto& op_m = ops[i]->Metrics();
+            if (op_m) {
+                auto t0 = Clock::now();
+                ops[i]->Execute(*cur, stage_chunks[i]);
+                auto dt = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0)
+                        .count());
+                op_m->wall_time_ns.fetch_add(dt, std::memory_order_relaxed);
+                op_m->actual_rows.fetch_add(stage_chunks[i].Size(), std::memory_order_relaxed);
+            } else {
+                ops[i]->Execute(*cur, stage_chunks[i]);
+            }
             cur = &stage_chunks[i];
             if (cur->Empty()) {
                 break;
             }
         }
         if (!cur->Empty()) {
-            sink.Consume(*cur);
+            if (sink_m) {
+                auto t0 = Clock::now();
+                sink.Consume(*cur);
+                auto dt = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0)
+                        .count());
+                sink_m->wall_time_ns.fetch_add(dt, std::memory_order_relaxed);
+            } else {
+                sink.Consume(*cur);
+            }
             if (collector != nullptr && collector->LimitReached()) {
                 break;
             }

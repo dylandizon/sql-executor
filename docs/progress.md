@@ -123,3 +123,13 @@
   - Common equi-join factor extraction across `OR` branches for Q19 (`p_partkey = l_partkey` -> `HashJoin`).
   - General `CASE WHEN` and `EXTRACT` in `pre_agg_exprs` for Q9 & Q12, plus `FallbackAggregate` when `GROUP BY` uses computed expressions (`EXTRACT(YEAR FROM o_orderdate)`) without `opt::Catalog` column IDs.
 - Added `LikeOpsTest` and `TpchTier3Test.Q9Q12Q18Q19EndToEnd` (running at 4 threads) in `tests/test_tpch_tier3.cpp`.
+
+---
+
+## Milestone 10.1: Operator Telemetry & `EXPLAIN ANALYZE`
+**Status:** Complete
+
+### Completed
+- Added `OperatorMetrics`, `PlanProfile`, and `FormatExplainAnalyze` in `include/vec/exec/telemetry.hpp` using lock-free `std::atomic<uint64_t>` counters shared across worker clones.
+- Instrumented `PipelineExecutor`, `SeqScanSource` (morsels processed & row groups skipped), `FilterOperator`, `ProjectOperator`, `CustomFilterOperator`, `HashJoinSource`, and `LazySinkSource` (`HashAggregate` / `StreamAggregate` / `Sort` emitted rows).
+- Added `QueryEngine::ExplainAnalyzeSql(sql)` and `tests/test_telemetry.cpp` verifying `EXPLAIN ANALYZE` output at 1 and 4 threads.

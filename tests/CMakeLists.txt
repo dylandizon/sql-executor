@@ -8,6 +8,7 @@ add_executable(vec_tests
     test_joins_tpch.cpp
     test_parallel_exec.cpp
     test_tpch_tier3.cpp
+    test_telemetry.cpp
 )
 
 target_link_libraries(vec_tests
