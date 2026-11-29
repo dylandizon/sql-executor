@@ -255,6 +255,35 @@ void ColumnVector::Compact(const SelectionVector& sel, size_t sel_count) {
                             src + static_cast<size_t>(dsel[row]) * elem_size, elem_size);
             }
         }
+    } else if (validity_.IsAllValid()) {
+        const std::byte* src = RawData();
+        switch (elem_size) {
+            case 8: {
+                const auto* s = reinterpret_cast<const uint64_t*>(src);
+                auto* d = reinterpret_cast<uint64_t*>(dst);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            case 16: {
+                const auto* s = reinterpret_cast<const StringView*>(src);
+                auto* d = reinterpret_cast<StringView*>(dst);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            case 1: {
+                const auto* s = reinterpret_cast<const uint8_t*>(src);
+                auto* d = reinterpret_cast<uint8_t*>(dst);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            default: {
+                for (size_t i = 0; i < sel_count; ++i) {
+                    std::memcpy(dst + i * elem_size,
+                                src + static_cast<size_t>(indices[i]) * elem_size, elem_size);
+                }
+                break;
+            }
+        }
     } else {
         const std::byte* src = RawData();
         for (size_t i = 0; i < sel_count; ++i) {

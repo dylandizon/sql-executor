@@ -100,16 +100,16 @@ size_t FilterCompareInt64_Scalar(const int64_t* lhs, const int64_t* rhs, size_t 
     size_t out_cnt = 0;
     if (in_sel == nullptr) {
         for (size_t i = 0; i < count; ++i) {
-            if (EvalCompInt64(lhs[i], rhs[i], op)) {
-                out_sel[out_cnt++] = static_cast<uint16_t>(i);
-            }
+            const bool match = EvalCompInt64(lhs[i], rhs[i], op);
+            out_sel[out_cnt] = static_cast<uint16_t>(i);
+            out_cnt += static_cast<size_t>(match);
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
             const uint16_t idx = in_sel[i];
-            if (EvalCompInt64(lhs[idx], rhs[idx], op)) {
-                out_sel[out_cnt++] = idx;
-            }
+            const bool match = EvalCompInt64(lhs[idx], rhs[idx], op);
+            out_sel[out_cnt] = idx;
+            out_cnt += static_cast<size_t>(match);
         }
     }
     return out_cnt;
@@ -121,16 +121,16 @@ size_t FilterCompareInt64Const_Scalar(const int64_t* lhs, int64_t rhs_const, siz
     size_t out_cnt = 0;
     if (in_sel == nullptr) {
         for (size_t i = 0; i < count; ++i) {
-            if (EvalCompInt64(lhs[i], rhs_const, op)) {
-                out_sel[out_cnt++] = static_cast<uint16_t>(i);
-            }
+            const bool match = EvalCompInt64(lhs[i], rhs_const, op);
+            out_sel[out_cnt] = static_cast<uint16_t>(i);
+            out_cnt += static_cast<size_t>(match);
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
             const uint16_t idx = in_sel[i];
-            if (EvalCompInt64(lhs[idx], rhs_const, op)) {
-                out_sel[out_cnt++] = idx;
-            }
+            const bool match = EvalCompInt64(lhs[idx], rhs_const, op);
+            out_sel[out_cnt] = idx;
+            out_cnt += static_cast<size_t>(match);
         }
     }
     return out_cnt;
@@ -142,16 +142,16 @@ size_t FilterCompareFloat64_Scalar(const double* lhs, const double* rhs, size_t 
     size_t out_cnt = 0;
     if (in_sel == nullptr) {
         for (size_t i = 0; i < count; ++i) {
-            if (EvalCompFloat64(lhs[i], rhs[i], op)) {
-                out_sel[out_cnt++] = static_cast<uint16_t>(i);
-            }
+            const bool match = EvalCompFloat64(lhs[i], rhs[i], op);
+            out_sel[out_cnt] = static_cast<uint16_t>(i);
+            out_cnt += static_cast<size_t>(match);
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
             const uint16_t idx = in_sel[i];
-            if (EvalCompFloat64(lhs[idx], rhs[idx], op)) {
-                out_sel[out_cnt++] = idx;
-            }
+            const bool match = EvalCompFloat64(lhs[idx], rhs[idx], op);
+            out_sel[out_cnt] = idx;
+            out_cnt += static_cast<size_t>(match);
         }
     }
     return out_cnt;
@@ -163,16 +163,16 @@ size_t FilterCompareFloat64Const_Scalar(const double* lhs, double rhs_const, siz
     size_t out_cnt = 0;
     if (in_sel == nullptr) {
         for (size_t i = 0; i < count; ++i) {
-            if (EvalCompFloat64(lhs[i], rhs_const, op)) {
-                out_sel[out_cnt++] = static_cast<uint16_t>(i);
-            }
+            const bool match = EvalCompFloat64(lhs[i], rhs_const, op);
+            out_sel[out_cnt] = static_cast<uint16_t>(i);
+            out_cnt += static_cast<size_t>(match);
         }
     } else {
         for (size_t i = 0; i < count; ++i) {
             const uint16_t idx = in_sel[i];
-            if (EvalCompFloat64(lhs[idx], rhs_const, op)) {
-                out_sel[out_cnt++] = idx;
-            }
+            const bool match = EvalCompFloat64(lhs[idx], rhs_const, op);
+            out_sel[out_cnt] = idx;
+            out_cnt += static_cast<size_t>(match);
         }
     }
     return out_cnt;

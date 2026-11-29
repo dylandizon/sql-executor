@@ -15,7 +15,10 @@
 
 namespace vec::storage {
 
-inline constexpr size_t kRowGroupSize = 65536;
+#ifndef VEC_ROW_GROUP_SIZE
+#define VEC_ROW_GROUP_SIZE 65536
+#endif
+inline constexpr size_t kRowGroupSize = VEC_ROW_GROUP_SIZE;
 
 /// Logical column types supported at ingestion/schema level.
 /// DATE folds to physical INT64 (epoch days); DECIMAL maps to FLOAT64 (or scaled INT64).
@@ -133,6 +136,11 @@ public:
     /// Reads up to `count` rows starting at `start_row` for `col_indices` into `out`.
     void ReadChunk(size_t start_row, size_t count, const std::vector<size_t>& col_indices,
                    vector::DataChunk& out) const;
+
+    /// Late-materialization helper: reads only `sel[0..sel_count)` offsets relative to `start_row`
+    /// for a single column `col_idx` into `dst`.
+    void ReadSelectedColumn(size_t start_row, size_t col_idx, const vector::SelectionVector& sel,
+                            size_t sel_count, vector::ColumnVector& dst) const;
 
 private:
     size_t capacity_{kRowGroupSize};

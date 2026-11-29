@@ -55,6 +55,12 @@ public:
         return morsel_state_->row_groups_skipped.load(std::memory_order_relaxed);
     }
 
+    /// Enables late materialization: reads only predicate columns first, evaluates `predicate`,
+    /// and materializes remaining payload columns only for matching rows.
+    /// Returns true if enabled (at least 1 payload column exists outside the predicate).
+    bool SetLateMaterializationFilter(opt::ScalarExprPtr predicate,
+                                      std::shared_ptr<OperatorMetrics> filter_metrics = nullptr);
+
 private:
     bool CanPruneRowGroup(const storage::RowGroup& rg) const noexcept;
     bool AdvanceMorsel();
@@ -65,6 +71,16 @@ private:
     std::vector<vector::DataType> output_types_;
     std::vector<ZoneMapPredicate> zone_predicates_;
     std::shared_ptr<MorselState> morsel_state_;
+
+    // Optional late-materialization filter state
+    opt::ScalarExprPtr late_pred_;
+    std::shared_ptr<OperatorMetrics> filter_metrics_;
+    std::vector<size_t> pred_positions_;
+    std::vector<size_t> pred_col_indices_;
+    std::vector<size_t> payload_positions_;
+    std::unique_ptr<expr::ExprEvaluator> late_eval_;
+    vector::DataChunk pred_chunk_;
+    vector::SelectionVector late_sel_;
 
     size_t morsels_per_rg_{1};
     size_t total_morsels_{0};

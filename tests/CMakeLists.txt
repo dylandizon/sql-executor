@@ -15,6 +15,7 @@ add_executable(vec_tests
     test_cost_fitter.cpp
     test_cost_loading.cpp
     test_cost_correlation.cpp
+    test_late_materialization.cpp
 )
 
 target_link_libraries(vec_tests

@@ -13,3 +13,10 @@ target_link_libraries(vec_benchmarks
 
 vec_set_project_warnings(vec_benchmarks)
 vec_enable_sanitizers(vec_benchmarks)
+
+add_executable(vec_sf_bench
+    bench_tpch_sf.cpp
+)
+target_link_libraries(vec_sf_bench PRIVATE libvec)
+vec_set_project_warnings(vec_sf_bench)
+vec_enable_sanitizers(vec_sf_bench)
