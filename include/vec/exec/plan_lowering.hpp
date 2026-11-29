@@ -5,10 +5,23 @@
 #include <string>
 
 #include "opt/ir/plan_node.hpp"
+#include "opt/ir/scalar_expr.hpp"
 #include "vec/catalog/catalog.hpp"
 #include "vec/exec/pipeline.hpp"
 
 namespace vec::exec {
+
+struct PreAggProjection {
+    opt::ColumnId col_id;
+    opt::ScalarExprPtr expr;
+};
+
+struct LoweringHooks {
+    std::vector<PreAggProjection> pre_agg_exprs;
+    opt::ScalarExprPtr having_pred;
+    std::vector<opt::ScalarExprPtr> post_project_exprs;
+    std::vector<opt::ColumnId> post_project_col_ids;
+};
 
 /// Lowers an `opt::PhysicalPlanNodePtr` tree via `std::visit` into a push-based Pipeline DAG.
 class PlanLowerer {
@@ -21,7 +34,8 @@ public:
     };
 
     LoweredPlan Lower(const opt::PhysicalPlanNodePtr& physical_plan,
-                      std::optional<size_t> limit = std::nullopt) const;
+                      std::optional<size_t> limit = std::nullopt,
+                      const LoweringHooks& hooks = {}) const;
 
 private:
     const catalog::Catalog& catalog_;
@@ -30,7 +44,8 @@ private:
 /// Executes an optimized `libopt` physical plan end-to-end and returns materialized results.
 QueryResult ExecutePlan(const catalog::Catalog& catalog,
                         const opt::PhysicalPlanNodePtr& physical_plan,
-                        std::optional<size_t> limit = std::nullopt);
+                        std::optional<size_t> limit = std::nullopt,
+                        const LoweringHooks& hooks = {});
 
 /// Formats a logical plan tree and an optimized physical plan tree (with estimated rows & cost).
 std::string ExplainPlan(const catalog::Catalog& catalog,

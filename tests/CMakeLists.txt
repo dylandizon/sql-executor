@@ -4,6 +4,7 @@ add_executable(vec_tests
     test_storage_catalog.cpp
     test_simd_expr.cpp
     test_pipeline_exec.cpp
+    test_sql_frontend.cpp
 )
 
 target_link_libraries(vec_tests

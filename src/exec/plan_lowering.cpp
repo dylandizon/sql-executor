@@ -143,10 +143,30 @@ struct LoweredNode {
 
 LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::Catalog& catalog,
                            const std::unordered_set<opt::ColumnId>& needed_cols,
-                           const std::vector<ZoneMapPredicate>& parent_zone_preds) {
+                           const std::vector<ZoneMapPredicate>& parent_zone_preds,
+                           const LoweringHooks& hooks) {
     if (!node) {
         throw std::invalid_argument("Cannot lower null PhysicalPlanNodePtr");
     }
+
+    auto inject_pre_agg = [&](LoweredNode& child) {
+        if (hooks.pre_agg_exprs.empty()) return;
+        std::vector<opt::ScalarExprPtr> exprs;
+        std::vector<opt::ColumnId> out_cols = child.cols;
+        exprs.reserve(child.cols.size() + hooks.pre_agg_exprs.size());
+        for (opt::ColumnId c : child.cols) {
+            exprs.push_back(opt::ScalarExpr::MakeCol(c));
+        }
+        for (const auto& pa : hooks.pre_agg_exprs) {
+            exprs.push_back(pa.expr);
+            out_cols.push_back(pa.col_id);
+        }
+        auto proj = std::make_unique<ProjectOperator>(child.cols, child.types, std::move(exprs),
+                                                      std::move(out_cols));
+        child.cols = proj->OutputColumns();
+        child.types = proj->OutputTypes();
+        child.pipeline->operators.push_back(std::move(proj));
+    };
 
     return std::visit(
         Overloaded{
@@ -187,13 +207,13 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                                                  zone_preds);
                     }
                 }
-                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, zone_preds);
+                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, zone_preds, hooks);
                 child.pipeline->operators.push_back(
                     std::make_unique<FilterOperator>(op.predicate, child.cols, child.types));
                 return child;
             },
             [&](const opt::Project& op) -> LoweredNode {
-                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {});
+                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
                 auto proj =
                     std::make_unique<ProjectOperator>(child.cols, child.types, op.projections);
                 auto out_cols = proj->OutputColumns();
@@ -202,7 +222,8 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                 return LoweredNode{child.pipeline, std::move(out_cols), std::move(out_types)};
             },
             [&](const opt::HashAggregate& op) -> LoweredNode {
-                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {});
+                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
+                inject_pre_agg(child);
                 auto sink = std::make_shared<HashAggregateSink>(
                     child.cols, child.types, op.group_by_cols, op.agg_exprs);
                 auto out_cols = sink->OutputColumns();
@@ -215,7 +236,8 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                 return LoweredNode{next_pipe, std::move(out_cols), std::move(out_types)};
             },
             [&](const opt::StreamAggregate& op) -> LoweredNode {
-                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {});
+                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
+                inject_pre_agg(child);
                 auto sink = std::make_shared<StreamAggregateSink>(
                     child.cols, child.types, op.group_by_cols, op.agg_exprs);
                 // Match output cols/types from HashAggregateSink logic
@@ -254,7 +276,7 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                 return LoweredNode{next_pipe, std::move(out_cols), std::move(out_types)};
             },
             [&](const opt::Sort& op) -> LoweredNode {
-                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {});
+                auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
                 auto sink = std::make_shared<SortSink>(child.cols, child.types, op.sort_keys);
                 child.pipeline->sink = sink;
 
@@ -320,11 +342,38 @@ void FormatLogicalNode(const opt::LogicalPlanNodePtr& node, const opt::Catalog& 
 }  // namespace
 
 PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& physical_plan,
-                                            std::optional<size_t> limit) const {
+                                            std::optional<size_t> limit,
+                                            const LoweringHooks& hooks) const {
     std::unordered_set<opt::ColumnId> needed_cols;
     CollectReferencedCols(physical_plan, needed_cols);
+    for (const auto& pa : hooks.pre_agg_exprs) {
+        if (pa.expr) {
+            std::set<opt::ColumnId> cols;
+            pa.expr->CollectColumns(cols);
+            needed_cols.insert(cols.begin(), cols.end());
+        }
+    }
+    for (const auto& pe : hooks.post_project_exprs) {
+        if (pe) {
+            std::set<opt::ColumnId> cols;
+            pe->CollectColumns(cols);
+            needed_cols.insert(cols.begin(), cols.end());
+        }
+    }
 
-    auto lowered = LowerRecursive(physical_plan, catalog_, needed_cols, {});
+    auto lowered = LowerRecursive(physical_plan, catalog_, needed_cols, {}, hooks);
+    if (hooks.having_pred) {
+        lowered.pipeline->operators.push_back(
+            std::make_unique<FilterOperator>(hooks.having_pred, lowered.cols, lowered.types));
+    }
+    if (!hooks.post_project_exprs.empty()) {
+        auto proj = std::make_unique<ProjectOperator>(
+            lowered.cols, lowered.types, hooks.post_project_exprs, hooks.post_project_col_ids);
+        lowered.cols = proj->OutputColumns();
+        lowered.types = proj->OutputTypes();
+        lowered.pipeline->operators.push_back(std::move(proj));
+    }
+
     auto collector =
         std::make_shared<ResultCollectorSink>(lowered.cols, lowered.types, limit);
     lowered.pipeline->sink = collector;
@@ -333,9 +382,10 @@ PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& phys
 
 QueryResult ExecutePlan(const catalog::Catalog& catalog,
                         const opt::PhysicalPlanNodePtr& physical_plan,
-                        std::optional<size_t> limit) {
+                        std::optional<size_t> limit,
+                        const LoweringHooks& hooks) {
     PlanLowerer lowerer(catalog);
-    auto lowered = lowerer.Lower(physical_plan, limit);
+    auto lowered = lowerer.Lower(physical_plan, limit, hooks);
     PipelineExecutor::Execute(lowered.root_pipeline, lowered.collector.get());
     return lowered.collector->TakeResult();
 }

@@ -1,0 +1,117 @@
+#include "vec/sql/engine.hpp"
+
+#include <algorithm>
+#include <iomanip>
+#include <sstream>
+#include <variant>
+
+#include "opt/optimizer/optimizer.hpp"
+#include "vec/exec/plan_lowering.hpp"
+#include "vec/sql/binder.hpp"
+#include "vec/sql/parser.hpp"
+
+namespace vec::sql {
+
+namespace {
+
+exec::LoweringHooks BuildHooks(const BoundQuery& bound) {
+    exec::LoweringHooks hooks;
+    for (const auto& pa : bound.pre_agg_exprs) {
+        hooks.pre_agg_exprs.push_back({pa.col_id, pa.expr});
+    }
+    hooks.having_pred = bound.having_pred;
+    hooks.post_project_exprs = bound.post_project_exprs;
+    hooks.post_project_col_ids = bound.post_project_col_ids;
+    return hooks;
+}
+
+std::string FormatScalar(const vector::ScalarValue& v) {
+    if (std::holds_alternative<std::monostate>(v)) return "NULL";
+    if (std::holds_alternative<int64_t>(v)) return std::to_string(std::get<int64_t>(v));
+    if (std::holds_alternative<double>(v)) {
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(4) << std::get<double>(v);
+        return oss.str();
+    }
+    if (std::holds_alternative<bool>(v)) return std::get<bool>(v) ? "true" : "false";
+    return std::get<vector::StringView>(v).ToString();
+}
+
+}  // namespace
+
+SqlExecutionResult QueryEngine::ExecuteSql(std::string_view sql) const {
+    auto stmt = ParseSql(sql);
+    Binder binder(catalog_);
+    auto bound = binder.Bind(stmt);
+
+    opt::Optimizer optimizer(catalog_.OptCatalog());
+    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+
+    SqlExecutionResult res;
+    res.column_names = std::move(bound.output_names);
+    res.explain_text = exec::ExplainPlan(catalog_, bound.logical_plan, opt_res.best_plan);
+    res.result =
+        exec::ExecutePlan(catalog_, opt_res.best_plan, bound.limit, BuildHooks(bound));
+    return res;
+}
+
+std::string QueryEngine::ExplainSql(std::string_view sql) const {
+    auto stmt = ParseSql(sql);
+    Binder binder(catalog_);
+    auto bound = binder.Bind(stmt);
+
+    opt::Optimizer optimizer(catalog_.OptCatalog());
+    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    return exec::ExplainPlan(catalog_, bound.logical_plan, opt_res.best_plan);
+}
+
+std::string QueryEngine::FormatResult(const SqlExecutionResult& res, size_t max_rows) {
+    const size_t ncols = res.column_names.size();
+    const size_t nrows = std::min(res.result.TotalRows(), max_rows);
+
+    std::vector<size_t> widths(ncols, 0);
+    for (size_t c = 0; c < ncols; ++c) {
+        widths[c] = res.column_names[c].size();
+    }
+
+    std::vector<std::vector<std::string>> cells(nrows, std::vector<std::string>(ncols));
+    for (size_t r = 0; r < nrows; ++r) {
+        for (size_t c = 0; c < ncols; ++c) {
+            cells[r][c] = FormatScalar(res.result.GetValue(r, c));
+            widths[c] = std::max(widths[c], cells[r][c].size());
+        }
+    }
+
+    std::ostringstream out;
+    auto print_sep = [&]() {
+        out << "+";
+        for (size_t c = 0; c < ncols; ++c) {
+            out << std::string(widths[c] + 2, '-') << "+";
+        }
+        out << "\n";
+    };
+
+    print_sep();
+    out << "|";
+    for (size_t c = 0; c < ncols; ++c) {
+        out << " " << std::left << std::setw(static_cast<int>(widths[c])) << res.column_names[c]
+            << " |";
+    }
+    out << "\n";
+    print_sep();
+
+    for (size_t r = 0; r < nrows; ++r) {
+        out << "|";
+        for (size_t c = 0; c < ncols; ++c) {
+            out << " " << std::left << std::setw(static_cast<int>(widths[c])) << cells[r][c]
+                << " |";
+        }
+        out << "\n";
+    }
+    print_sep();
+    out << "(" << res.result.TotalRows() << " row" << (res.result.TotalRows() == 1 ? "" : "s")
+        << ")\n";
+    return out.str();
+}
+
+}  // namespace vec::sql

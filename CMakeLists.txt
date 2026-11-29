@@ -57,7 +57,10 @@ add_library(libvec
     src/exec/pipeline.cpp
     src/exec/operators.cpp
     src/exec/plan_lowering.cpp
-    src/sql/sql_stub.cpp
+    src/sql/lexer.cpp
+    src/sql/parser.cpp
+    src/sql/binder.cpp
+    src/sql/engine.cpp
 )
 
 if(VEC_SQL_DECIMAL_AS_INT64)

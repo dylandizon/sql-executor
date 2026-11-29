@@ -68,3 +68,14 @@
 - Implemented `SeqScanSource` (with projection pushdown and `ZoneMap` row-group pruning), `FilterOperator`, `ProjectOperator` (pass-through and expression modes), `HashAggregateSink`, `StreamAggregateSink`, and `SortSink` in `include/vec/exec/operators.hpp` and `src/exec/operators.cpp`.
 - Implemented `PlanLowerer` (`std::visit` over `opt::PhysicalOp`, fusing `Filter->SeqScan` zone-map predicates), `ExecutePlan`, and `ExplainPlan` in `include/vec/exec/plan_lowering.hpp` and `src/exec/plan_lowering.cpp`.
 - Added end-to-end tests through `libopt` in `tests/test_pipeline_exec.cpp`.
+
+---
+
+## Milestone 6: SQL Frontend (Lexer, Parser, Binder) & TPC-H Q6/Q1
+**Status:** Complete
+
+### Completed
+- Implemented SQL `Tokenize` lexer (`include/vec/sql/lexer.hpp`, `src/sql/lexer.cpp`), AST (`include/vec/sql/ast.hpp`), and recursive-descent `Parser` (`include/vec/sql/parser.hpp`, `src/sql/parser.cpp`) supporting `SELECT`, `FROM`, `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, aliases, `BETWEEN`, `IN`, `IS [NOT] NULL`, `DATE`, `INTERVAL`, and aggregates.
+- Implemented `Binder` (`include/vec/sql/binder.hpp`, `src/sql/binder.cpp`) with `Catalog` resolution, `DATE`/`INTERVAL` folding, `BETWEEN`/`IN`/`NOT` desugaring, pre-aggregate expression extraction (`pre_agg_exprs`), post-aggregate `HAVING`, and `PropertySet` (`sort_order`) emission.
+- Implemented `QueryEngine` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) and extended `vec-sql` CLI (`src/cli/main.cpp`) with `.load`, `.analyze`, `.explain`, `.tables`, `--load`, `-c`, and ASCII table output.
+- Added `tests/test_sql_frontend.cpp` (testing desugaring, **TPC-H Q6**, and **TPC-H Q1**) and reusable differential oracle harness `tests/oracle/tpch_oracle.py`.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -92,6 +93,7 @@ struct StringView {
 
     /// Constructs an inline StringView from a string_view of length <= 12.
     static StringView MakeInline(std::string_view sv) noexcept {
+        assert(sv.size() <= kInlineLimit && "MakeInline requires string <= 12 bytes");
         StringView result;
         result.length = static_cast<uint32_t>(sv.size());
         const size_t prefix_len = std::min<size_t>(sv.size(), kPrefixBytes);
