@@ -1,4 +1,4 @@
-# sql-executor (`vec-sql`)
+# Vectorized SQL Execution Engine (`vec-sql`)
 
 A vectorized, morsel-parallel C++20 SQL query execution engine wired to the Cascades-style cost-based optimizer [`sql-optimizer`](https://github.com/dylandizon/sql-optimizer) (`libopt`).
 
