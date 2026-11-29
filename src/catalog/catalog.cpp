@@ -56,7 +56,16 @@ IndexHandle Catalog::RegisterIndex(TableHandle table, std::string name,
     }
 
     IndexHandle ih{static_cast<uint32_t>(indexes_.size())};
-    IndexEntry entry{ih, table, name, std::move(key_columns), std::move(ascending), is_unique};
+    auto btree = std::make_shared<storage::BPlusTree>();
+    if (!key_columns.empty()) {
+        const auto& key_col = GetColumn(key_columns[0]);
+        const auto phys = key_col.schema.PhysicalType();
+        if (phys == vector::DataType::kInt64 || phys == vector::DataType::kBool) {
+            btree->BuildFromTable(*tables_[table.value].table, key_col.col_index);
+        }
+    }
+    IndexEntry entry{ih, table, name, std::move(key_columns), std::move(ascending), is_unique,
+                     std::move(btree)};
     index_by_name_.emplace(std::move(name), ih);
     indexes_.push_back(std::move(entry));
     tables_[table.value].index_handles.push_back(ih);

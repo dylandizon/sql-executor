@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -75,9 +76,17 @@ private:
     vector::SelectionVector sel_;
 };
 
-/// Projection operator supporting column pass-through and computed ScalarExprs.
+/// Projection operator supporting column pass-through, computed ScalarExprs, and custom evaluators.
 class ProjectOperator final : public PushOperator {
 public:
+    using CustomEvalFn = std::function<void(const vector::DataChunk&, vector::ColumnVector&)>;
+
+    struct ExprOrCustom {
+        opt::ScalarExprPtr expr;
+        CustomEvalFn custom_fn;
+        vector::DataType custom_type{vector::DataType::kFloat64};
+    };
+
     /// Column-ID pass-through projection (used for opt::Project).
     ProjectOperator(std::vector<opt::ColumnId> input_cols,
                     std::vector<vector::DataType> input_types,
@@ -87,6 +96,12 @@ public:
     ProjectOperator(std::vector<opt::ColumnId> input_cols,
                     std::vector<vector::DataType> input_types,
                     std::vector<opt::ScalarExprPtr> exprs,
+                    std::vector<opt::ColumnId> output_cols);
+
+    /// Mixed ScalarExpr / custom callback projection.
+    ProjectOperator(std::vector<opt::ColumnId> input_cols,
+                    std::vector<vector::DataType> input_types,
+                    std::vector<ExprOrCustom> items,
                     std::vector<opt::ColumnId> output_cols);
 
     const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
@@ -101,7 +116,8 @@ private:
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;
     std::vector<size_t> passthrough_indices_;
-    std::vector<expr::ExprEvaluator> expr_evaluators_;
+    std::vector<std::optional<expr::ExprEvaluator>> expr_evaluators_;
+    std::vector<CustomEvalFn> custom_fns_;
     bool is_expr_mode_{false};
 };
 

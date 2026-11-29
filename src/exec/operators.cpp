@@ -359,10 +359,33 @@ ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
     : output_cols_(std::move(output_cols)), is_expr_mode_(true) {
     output_types_.reserve(exprs.size());
     expr_evaluators_.reserve(exprs.size());
+    custom_fns_.resize(exprs.size());
     for (const auto& e : exprs) {
         auto compiled = expr::CompiledExpr::Compile(e, input_cols, input_types);
         output_types_.push_back(compiled.ResultType());
-        expr_evaluators_.emplace_back(std::move(compiled));
+        expr_evaluators_.emplace_back(std::in_place, std::move(compiled));
+    }
+}
+
+ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
+                                 std::vector<vector::DataType> input_types,
+                                 std::vector<ExprOrCustom> items,
+                                 std::vector<opt::ColumnId> output_cols)
+    : output_cols_(std::move(output_cols)), is_expr_mode_(true) {
+    output_types_.reserve(items.size());
+    expr_evaluators_.reserve(items.size());
+    custom_fns_.reserve(items.size());
+    for (auto& item : items) {
+        if (item.custom_fn) {
+            output_types_.push_back(item.custom_type);
+            expr_evaluators_.push_back(std::nullopt);
+            custom_fns_.push_back(std::move(item.custom_fn));
+        } else {
+            auto compiled = expr::CompiledExpr::Compile(item.expr, input_cols, input_types);
+            output_types_.push_back(compiled.ResultType());
+            expr_evaluators_.emplace_back(std::in_place, std::move(compiled));
+            custom_fns_.push_back(nullptr);
+        }
     }
 }
 
@@ -380,7 +403,11 @@ void ProjectOperator::Execute(vector::DataChunk& input, vector::DataChunk& outpu
     } else {
         input.Flatten();
         for (size_t i = 0; i < expr_evaluators_.size(); ++i) {
-            expr_evaluators_[i].Evaluate(input, output.Column(i));
+            if (custom_fns_[i]) {
+                custom_fns_[i](input, output.Column(i));
+            } else {
+                expr_evaluators_[i]->Evaluate(input, output.Column(i));
+            }
         }
         output.SetCardinality(input.Size());
     }

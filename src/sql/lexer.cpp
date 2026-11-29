@@ -33,7 +33,10 @@ TokenType KeywordOrIdent(std::string_view text) {
         {"YEAR", TokenType::kYear},     {"TRUE", TokenType::kTrue},
         {"FALSE", TokenType::kFalse},   {"JOIN", TokenType::kJoin},
         {"INNER", TokenType::kInner},   {"LEFT", TokenType::kLeft},
-        {"ON", TokenType::kOn},
+        {"ON", TokenType::kOn},         {"CASE", TokenType::kCase},
+        {"WHEN", TokenType::kWhen},     {"THEN", TokenType::kThen},
+        {"ELSE", TokenType::kElse},     {"END", TokenType::kEnd},
+        {"LIKE", TokenType::kLike},
     };
     auto it = kKeywords.find(ToUpperAscii(text));
     return (it != kKeywords.end()) ? it->second : TokenType::kIdentifier;

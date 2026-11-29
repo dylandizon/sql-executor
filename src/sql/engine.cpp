@@ -17,7 +17,8 @@ namespace {
 exec::LoweringHooks BuildHooks(const BoundQuery& bound) {
     exec::LoweringHooks hooks;
     for (const auto& pa : bound.pre_agg_exprs) {
-        hooks.pre_agg_exprs.push_back({pa.col_id, pa.expr});
+        hooks.pre_agg_exprs.push_back(
+            {pa.col_id, pa.expr, pa.custom_eval, pa.referenced_cols, pa.custom_type});
     }
     hooks.having_pred = bound.having_pred;
     hooks.post_project_exprs = bound.post_project_exprs;

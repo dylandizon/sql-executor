@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -10,6 +12,7 @@
 #include "opt/ir/scalar_expr.hpp"
 #include "opt/properties/physical_props.hpp"
 #include "vec/catalog/catalog.hpp"
+#include "vec/exec/plan_lowering.hpp"
 #include "vec/sql/ast.hpp"
 #include "vec/vector/types.hpp"
 
@@ -18,6 +21,11 @@ namespace vec::sql {
 struct ComputedCol {
     opt::ColumnId col_id;
     opt::ScalarExprPtr expr;
+    std::function<void(const std::vector<opt::ColumnId>&, const std::vector<vector::DataType>&,
+                       const vector::DataChunk&, vector::ColumnVector&)>
+        custom_eval;
+    std::vector<opt::ColumnId> referenced_cols;
+    vector::DataType custom_type{vector::DataType::kFloat64};
 };
 
 struct BoundQuery {
@@ -46,6 +54,8 @@ private:
         opt::ColumnId opt_id;
         storage::LogicalType logical_type;
         vector::DataType physical_type;
+        std::string table_alias;
+        std::string col_name;
         std::string qualified_name;
     };
 
@@ -55,8 +65,7 @@ private:
     bool TryEvalConstNumeric(const ExprPtr& expr, double& out_val, bool& is_int) const;
 
     const catalog::Catalog& catalog_;
-    std::vector<std::pair<std::string, ColBinding>> scope_;  // (col_name, binding)
-    std::string table_alias_;
+    std::vector<ColBinding> scope_;
     uint32_t next_synth_id_{100000};
 };
 

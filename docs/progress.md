@@ -79,3 +79,15 @@
 - Implemented `Binder` (`include/vec/sql/binder.hpp`, `src/sql/binder.cpp`) with `Catalog` resolution, `DATE`/`INTERVAL` folding, `BETWEEN`/`IN`/`NOT` desugaring, pre-aggregate expression extraction (`pre_agg_exprs`), post-aggregate `HAVING`, and `PropertySet` (`sort_order`) emission.
 - Implemented `QueryEngine` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) and extended `vec-sql` CLI (`src/cli/main.cpp`) with `.load`, `.analyze`, `.explain`, `.tables`, `--load`, `-c`, and ASCII table output.
 - Added `tests/test_sql_frontend.cpp` (testing desugaring, **TPC-H Q6**, and **TPC-H Q1**) and reusable differential oracle harness `tests/oracle/tpch_oracle.py`.
+
+---
+
+## Milestone 7: Joins & B+-Tree Index (Full 10-Operator Coverage)
+**Status:** Complete
+
+### Completed
+- Implemented in-memory `BPlusTree` (`include/vec/storage/btree.hpp`, `src/storage/btree.cpp`) with point/range lookups and integrated index building into `vec::catalog::Catalog`.
+- Implemented `IndexScanSource` (with `pushed_predicate` and late materialization), `HashJoinBuildSink` / `HashJoinSource` (power-of-two flat hash table with Fibonacci hashing, `INNER`/`LEFT`), `SortMergeJoinSource` (with duplicate-run handling, `INNER`/`LEFT`), `NestedLoopJoinSource` (`INNER`/`LEFT`), and `PipelineSourceAdapter` in `include/vec/exec/join_operators.hpp` and `src/exec/join_operators.cpp`.
+- Completed `std::visit` lowering for all 10 `opt::PhysicalOp` variants in `src/exec/plan_lowering.cpp`.
+- Extended SQL Lexer/Parser/Binder (`ast.hpp`, `lexer.*`, `parser.cpp`, `binder.*`) with multi-table `JOIN ... ON`, comma-joins, `CASE WHEN`, and `LIKE`.
+- Added forced-plan equivalence tests (`HashJoin` vs `SortMergeJoin` vs `NestedLoopJoin`, `SeqScan` vs `IndexScan`) and **TPC-H Q3, Q5, Q10, Q14** end-to-end tests in `tests/test_joins_tpch.cpp`.

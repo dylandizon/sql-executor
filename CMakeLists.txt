@@ -52,10 +52,12 @@ add_library(libvec
     src/storage/table.cpp
     src/storage/loader.cpp
     src/storage/stats.cpp
+    src/storage/btree.cpp
     src/expr/simd_ops.cpp
     src/expr/expr_evaluator.cpp
     src/exec/pipeline.cpp
     src/exec/operators.cpp
+    src/exec/join_operators.cpp
     src/exec/plan_lowering.cpp
     src/sql/lexer.cpp
     src/sql/parser.cpp

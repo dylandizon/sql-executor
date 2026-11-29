@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "opt/ir/plan_builder.hpp"
+#include "vec/expr/expr_evaluator.hpp"
 #include "vec/storage/types_util.hpp"
 
 namespace vec::sql {
@@ -48,8 +51,65 @@ bool ContainsAggregate(const ExprPtr& expr) {
             },
             [](const IsNullExprAst& e) { return ContainsAggregate(e.child); },
             [](const FunctionCallAst&) { return true; },
+            [](const LikeExprAst& e) { return ContainsAggregate(e.expr); },
+            [](const CaseExprAst& e) {
+                return ContainsAggregate(e.when_cond) || ContainsAggregate(e.then_expr) ||
+                       ContainsAggregate(e.else_expr);
+            },
         },
         expr->node);
+}
+
+bool ContainsCaseOrLike(const ExprPtr& expr) {
+    if (!expr) return false;
+    return std::visit(
+        Overloaded{
+            [](const LiteralAst&) { return false; },
+            [](const DateLiteralAst&) { return false; },
+            [](const IntervalLiteralAst&) { return false; },
+            [](const ColumnRefAst&) { return false; },
+            [](const UnaryExprAst& e) { return ContainsCaseOrLike(e.child); },
+            [](const BinaryExprAst& e) {
+                return ContainsCaseOrLike(e.left) || ContainsCaseOrLike(e.right);
+            },
+            [](const BetweenExprAst& e) {
+                return ContainsCaseOrLike(e.expr) || ContainsCaseOrLike(e.low) ||
+                       ContainsCaseOrLike(e.high);
+            },
+            [](const InListExprAst& e) {
+                if (ContainsCaseOrLike(e.expr)) return true;
+                for (const auto& v : e.values) {
+                    if (ContainsCaseOrLike(v)) return true;
+                }
+                return false;
+            },
+            [](const IsNullExprAst& e) { return ContainsCaseOrLike(e.child); },
+            [](const FunctionCallAst&) { return false; },
+            [](const LikeExprAst&) { return true; },
+            [](const CaseExprAst&) { return true; },
+        },
+        expr->node);
+}
+
+bool MatchLikePattern(std::string_view text, std::string_view pattern) {
+    size_t ti = 0, pi = 0;
+    size_t star_p = std::string_view::npos, star_t = 0;
+    while (ti < text.size()) {
+        if (pi < pattern.size() && (pattern[pi] == '_' || pattern[pi] == text[ti])) {
+            ++ti;
+            ++pi;
+        } else if (pi < pattern.size() && pattern[pi] == '%') {
+            star_p = pi++;
+            star_t = ti;
+        } else if (star_p != std::string_view::npos) {
+            pi = star_p + 1;
+            ti = ++star_t;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pattern.size() && pattern[pi] == '%') ++pi;
+    return pi == pattern.size();
 }
 
 int64_t AddMonthsEpochDays(int64_t epoch_days, int64_t months) {
@@ -74,12 +134,9 @@ int64_t AddMonthsEpochDays(int64_t epoch_days, int64_t months) {
 int64_t ApplyInterval(int64_t base_days, const IntervalLiteralAst& iv, bool add) {
     const int64_t sign = add ? 1 : -1;
     switch (iv.unit) {
-        case IntervalUnit::kDay:
-            return base_days + sign * iv.count;
-        case IntervalUnit::kMonth:
-            return AddMonthsEpochDays(base_days, sign * iv.count);
-        case IntervalUnit::kYear:
-            return AddMonthsEpochDays(base_days, sign * iv.count * 12);
+        case IntervalUnit::kDay: return base_days + sign * iv.count;
+        case IntervalUnit::kMonth: return AddMonthsEpochDays(base_days, sign * iv.count);
+        case IntervalUnit::kYear: return AddMonthsEpochDays(base_days, sign * iv.count * 12);
     }
     return base_days;
 }
@@ -131,21 +188,48 @@ std::string InferExprName(const ExprPtr& expr) {
     return "expr";
 }
 
+void SplitAndConjuncts(const opt::ScalarExprPtr& expr, std::vector<opt::ScalarExprPtr>& out) {
+    if (!expr) return;
+    if (const auto* b = std::get_if<opt::LogicalBoolExpr>(&expr->node)) {
+        if (b->op == opt::BoolOp::kAnd) {
+            SplitAndConjuncts(b->left, out);
+            SplitAndConjuncts(b->right, out);
+            return;
+        }
+    }
+    out.push_back(expr);
+}
+
+opt::ScalarExprPtr JoinConjuncts(const std::vector<opt::ScalarExprPtr>& exprs) {
+    if (exprs.empty()) return nullptr;
+    opt::ScalarExprPtr acc = exprs[0];
+    for (size_t i = 1; i < exprs.size(); ++i) {
+        acc = opt::ScalarExpr::MakeAnd(acc, exprs[i]);
+    }
+    return acc;
+}
+
 }  // namespace
 
 const Binder::ColBinding& Binder::ResolveColumn(const ColumnRefAst& ref) const {
-    const std::string target = ToLowerAscii(ref.column);
-    if (ref.table.has_value()) {
-        if (ToLowerAscii(*ref.table) != ToLowerAscii(table_alias_)) {
-            throw std::runtime_error("Unknown table/alias: " + *ref.table);
+    const std::string target_col = ToLowerAscii(ref.column);
+    const std::optional<std::string> target_tbl =
+        ref.table.has_value() ? std::optional<std::string>(ToLowerAscii(*ref.table))
+                              : std::nullopt;
+
+    const ColBinding* match = nullptr;
+    for (const auto& b : scope_) {
+        if (ToLowerAscii(b.col_name) != target_col) continue;
+        if (target_tbl.has_value() && ToLowerAscii(b.table_alias) != *target_tbl) continue;
+        if (match != nullptr) {
+            throw std::runtime_error("Ambiguous column reference: " + ref.column);
         }
+        match = &b;
     }
-    for (const auto& [name, binding] : scope_) {
-        if (ToLowerAscii(name) == target) {
-            return binding;
-        }
+    if (!match) {
+        throw std::runtime_error("Unknown column: " + ref.column);
     }
-    throw std::runtime_error("Unknown column: " + ref.column);
+    return *match;
 }
 
 bool Binder::TryEvalConstDate(const ExprPtr& expr, int64_t& out_days) const {
@@ -213,13 +297,11 @@ bool Binder::TryEvalConstNumeric(const ExprPtr& expr, double& out_val, bool& is_
 opt::ScalarExprPtr Binder::BindExpr(const ExprPtr& expr) {
     if (!expr) return nullptr;
 
-    // Constant-fold DATE / DATE +/- INTERVAL
     int64_t date_days = 0;
     if (TryEvalConstDate(expr, date_days)) {
         return opt::ScalarExpr::MakeInt(date_days);
     }
 
-    // Constant-fold pure numeric literal expressions (e.g., 0.06 - 0.01)
     double num_val = 0.0;
     bool is_int = false;
     if (TryEvalConstNumeric(expr, num_val, is_int)) {
@@ -309,37 +391,99 @@ opt::ScalarExprPtr Binder::BindExpr(const ExprPtr& expr) {
             [&](const FunctionCallAst&) -> opt::ScalarExprPtr {
                 throw std::runtime_error("Aggregate function not allowed in this context");
             },
+            [&](const LikeExprAst&) -> opt::ScalarExprPtr {
+                throw std::runtime_error("LIKE is currently supported inside CASE WHEN");
+            },
+            [&](const CaseExprAst&) -> opt::ScalarExprPtr {
+                throw std::runtime_error("CASE is currently supported inside aggregates");
+            },
         },
         expr->node);
 }
 
 BoundQuery Binder::Bind(const SelectStatement& stmt) {
-    if (!stmt.joins.empty()) {
-        throw std::runtime_error("Multi-table JOINs are scheduled for Milestone 7");
-    }
-
-    auto th_opt = catalog_.FindTable(stmt.from.name);
-    if (!th_opt.has_value()) {
-        // Case-insensitive fallback
-        throw std::runtime_error("Unknown table: " + stmt.from.name);
-    }
-    const auto& tentry = catalog_.GetTable(*th_opt);
-    table_alias_ = stmt.from.alias.value_or(stmt.from.name);
-
     scope_.clear();
-    for (auto ch : tentry.column_handles) {
-        const auto& ce = catalog_.GetColumn(ch);
-        opt::ColumnId opt_cid = catalog_.ToOptColumnId(ch);
-        scope_.emplace_back(ce.schema.name,
-                            ColBinding{opt_cid, ce.schema.logical_type, ce.schema.PhysicalType(),
-                                       table_alias_ + "." + ce.schema.name});
-    }
+
+    auto register_table_scope = [&](const TableRef& ref) -> std::pair<opt::TableId, std::vector<opt::ColumnId>> {
+        auto th_opt = catalog_.FindTable(ref.name);
+        if (!th_opt.has_value()) {
+            throw std::runtime_error("Unknown table: " + ref.name);
+        }
+        const auto& tentry = catalog_.GetTable(*th_opt);
+        std::string alias = ref.alias.value_or(ref.name);
+        std::vector<opt::ColumnId> tcols;
+        for (auto ch : tentry.column_handles) {
+            const auto& ce = catalog_.GetColumn(ch);
+            opt::ColumnId opt_cid = catalog_.ToOptColumnId(ch);
+            scope_.push_back(ColBinding{opt_cid, ce.schema.logical_type, ce.schema.PhysicalType(),
+                                        alias, ce.schema.name, alias + "." + ce.schema.name});
+            tcols.push_back(opt_cid);
+        }
+        return {catalog_.ToOptTableId(*th_opt), std::move(tcols)};
+    };
 
     opt::PlanBuilder builder(catalog_.OptCatalog());
-    opt::LogicalPlanNodePtr plan = builder.Scan(catalog_.ToOptTableId(*th_opt));
+    auto [first_tid, first_cols] = register_table_scope(stmt.from);
+    opt::LogicalPlanNodePtr plan = builder.Scan(first_tid);
 
+    std::unordered_set<opt::ColumnId> bound_cols(first_cols.begin(), first_cols.end());
+
+    // Register all joined table scopes first so WHERE can be bound if comma-joins exist
+    std::vector<std::pair<opt::TableId, std::vector<opt::ColumnId>>> join_tables;
+    for (const auto& jc : stmt.joins) {
+        join_tables.push_back(register_table_scope(jc.right));
+    }
+
+    std::vector<opt::ScalarExprPtr> remaining_where;
     if (stmt.where) {
-        plan = builder.Filter(plan, BindExpr(stmt.where));
+        SplitAndConjuncts(BindExpr(stmt.where), remaining_where);
+    }
+
+    for (size_t i = 0; i < stmt.joins.size(); ++i) {
+        const auto& jc = stmt.joins[i];
+        const auto& [rtid, rcols] = join_tables[i];
+        std::unordered_set<opt::ColumnId> rcol_set(rcols.begin(), rcols.end());
+        auto right_scan = builder.Scan(rtid);
+
+        opt::ScalarExprPtr join_cond;
+        if (jc.condition) {
+            join_cond = BindExpr(jc.condition);
+        } else {
+            // Comma-join: extract predicates from WHERE connecting bound_cols and rcol_set
+            std::vector<opt::ScalarExprPtr> extracted;
+            std::vector<opt::ScalarExprPtr> kept;
+            for (const auto& w : remaining_where) {
+                std::set<opt::ColumnId> wcols;
+                w->CollectColumns(wcols);
+                bool touches_left = false;
+                bool touches_right = false;
+                bool all_known = true;
+                for (opt::ColumnId c : wcols) {
+                    if (bound_cols.contains(c)) {
+                        touches_left = true;
+                    } else if (rcol_set.contains(c)) {
+                        touches_right = true;
+                    } else {
+                        all_known = false;
+                    }
+                }
+                if (all_known && touches_left && touches_right) {
+                    extracted.push_back(w);
+                } else {
+                    kept.push_back(w);
+                }
+            }
+            remaining_where = std::move(kept);
+            join_cond = JoinConjuncts(extracted);
+        }
+
+        plan = builder.Join(plan, right_scan, join_cond,
+                            jc.is_left ? opt::JoinType::kLeft : opt::JoinType::kInner);
+        bound_cols.insert(rcols.begin(), rcols.end());
+    }
+
+    if (!remaining_where.empty()) {
+        plan = builder.Filter(plan, JoinConjuncts(remaining_where));
     }
 
     bool has_agg = !stmt.group_by.empty() || stmt.having != nullptr;
@@ -369,7 +513,70 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
 
         std::vector<opt::AggExpr> agg_exprs;
 
-        // Helper to bind post-aggregate expressions (replacing FunctionCallAst with output_col)
+        auto bind_case_pre_agg = [&](const CaseExprAst& ce) -> ComputedCol {
+            const auto* like_ast = std::get_if<LikeExprAst>(&ce.when_cond->node);
+            if (!like_ast) {
+                throw std::runtime_error("CASE WHEN currently requires LIKE condition");
+            }
+            const auto* like_col_ast = std::get_if<ColumnRefAst>(&like_ast->expr->node);
+            if (!like_col_ast) {
+                throw std::runtime_error("LIKE requires column reference");
+            }
+            opt::ColumnId str_col = ResolveColumn(*like_col_ast).opt_id;
+            std::string pattern = like_ast->pattern;
+            bool negated = like_ast->negated;
+
+            opt::ScalarExprPtr then_expr = BindExpr(ce.then_expr);
+            opt::ScalarExprPtr else_expr = BindExpr(ce.else_expr);
+
+            std::set<opt::ColumnId> ref_set{str_col};
+            if (then_expr) then_expr->CollectColumns(ref_set);
+            if (else_expr) else_expr->CollectColumns(ref_set);
+
+            opt::ColumnId synth_id{next_synth_id_++};
+            ComputedCol cc;
+            cc.col_id = synth_id;
+            cc.referenced_cols.assign(ref_set.begin(), ref_set.end());
+            cc.custom_type = vector::DataType::kFloat64;
+            cc.custom_eval = [str_col, pattern, negated, then_expr, else_expr](
+                                 const std::vector<opt::ColumnId>& cols,
+                                 const std::vector<vector::DataType>& types,
+                                 const vector::DataChunk& in, vector::ColumnVector& out_vec) {
+                size_t str_idx = 0;
+                for (size_t i = 0; i < cols.size(); ++i) {
+                    if (cols[i] == str_col) {
+                        str_idx = i;
+                        break;
+                    }
+                }
+                expr::ExprEvaluator then_eval(expr::CompiledExpr::Compile(then_expr, cols, types));
+                expr::ExprEvaluator else_eval(expr::CompiledExpr::Compile(else_expr, cols, types));
+                vector::ColumnVector then_vec(vector::DataType::kFloat64, in.Capacity());
+                vector::ColumnVector else_vec(vector::DataType::kFloat64, in.Capacity());
+                then_eval.Evaluate(in, then_vec);
+                else_eval.Evaluate(in, else_vec);
+
+                out_vec.Reset();
+                double* dst = out_vec.MutableData<double>();
+                const auto* sdata = in.Column(str_idx).Data<vector::StringView>();
+                const size_t n = in.Size();
+                for (size_t r = 0; r < n; ++r) {
+                    bool m = in.Column(str_idx).IsValid(r) &&
+                             MatchLikePattern(sdata[r].ToStringView(), pattern);
+                    if (negated) m = !m;
+                    const auto& src = m ? then_vec : else_vec;
+                    if (!src.IsValid(r)) {
+                        out_vec.Validity().SetInvalid(r);
+                    } else if (src.Type() == vector::DataType::kInt64) {
+                        dst[r] = static_cast<double>(src.Data<int64_t>()[r]);
+                    } else {
+                        dst[r] = src.Data<double>()[r];
+                    }
+                }
+            };
+            return cc;
+        };
+
         std::function<opt::ScalarExprPtr(const ExprPtr&)> bind_post_agg =
             [&](const ExprPtr& e) -> opt::ScalarExprPtr {
             if (const auto* fn = std::get_if<FunctionCallAst>(&e->node)) {
@@ -379,16 +586,22 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
                     if (ftype != opt::AggFuncType::kCount) {
                         throw std::runtime_error("'*' is only valid with COUNT(*)");
                     }
-                    input_col = scope_.at(0).second.opt_id;
+                    input_col = scope_.at(0).opt_id;
                 } else {
                     if (fn->args.size() != 1) {
                         throw std::runtime_error("Aggregate expects 1 argument");
                     }
                     if (const auto* cr = std::get_if<ColumnRefAst>(&fn->args[0]->node)) {
                         input_col = ResolveColumn(*cr).opt_id;
+                    } else if (const auto* ce = std::get_if<CaseExprAst>(&fn->args[0]->node)) {
+                        auto cc = bind_case_pre_agg(*ce);
+                        input_col = cc.col_id;
+                        out.pre_agg_exprs.push_back(std::move(cc));
                     } else {
                         opt::ColumnId synth_in{next_synth_id_++};
-                        out.pre_agg_exprs.push_back({synth_in, BindExpr(fn->args[0])});
+                        out.pre_agg_exprs.push_back(
+                            ComputedCol{synth_in, BindExpr(fn->args[0]), nullptr, {},
+                                        vector::DataType::kFloat64});
                         input_col = synth_in;
                     }
                 }
@@ -460,16 +673,15 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
                 ob.ascending ? opt::SortDirection::kAsc : opt::SortDirection::kDesc});
         }
     } else {
-        // Non-aggregate query
         std::vector<opt::ColumnId> needed_proj;
         bool need_post_exprs = false;
         std::unordered_map<std::string, opt::ColumnId> alias_to_col;
 
         for (const auto& item : stmt.select_list) {
             if (item.is_star) {
-                for (const auto& [name, b] : scope_) {
+                for (const auto& b : scope_) {
                     needed_proj.push_back(b.opt_id);
-                    out.output_names.push_back(name);
+                    out.output_names.push_back(b.col_name);
                     out.post_project_exprs.push_back(opt::ScalarExpr::MakeCol(b.opt_id));
                     out.post_project_col_ids.push_back(b.opt_id);
                 }

@@ -8,6 +8,7 @@
 
 #include "opt/ir/operators.hpp"
 #include "vec/catalog/catalog_bridge.hpp"
+#include "vec/exec/join_operators.hpp"
 #include "vec/exec/operators.hpp"
 
 namespace vec::exec {
@@ -141,6 +142,59 @@ struct LoweredNode {
     std::vector<vector::DataType> types;
 };
 
+std::optional<size_t> FindColPos(const std::vector<opt::ColumnId>& cols, opt::ColumnId target) {
+    for (size_t i = 0; i < cols.size(); ++i) {
+        if (cols[i] == target) return i;
+    }
+    return std::nullopt;
+}
+
+void ExtractJoinKeys(const opt::ScalarExprPtr& cond, const std::vector<opt::ColumnId>& left_cols,
+                     const std::vector<opt::ColumnId>& right_cols,
+                     std::vector<size_t>& left_keys, std::vector<size_t>& right_keys,
+                     std::vector<opt::ScalarExprPtr>& residuals) {
+    if (!cond) return;
+    if (const auto* b = std::get_if<opt::LogicalBoolExpr>(&cond->node)) {
+        if (b->op == opt::BoolOp::kAnd) {
+            ExtractJoinKeys(b->left, left_cols, right_cols, left_keys, right_keys, residuals);
+            ExtractJoinKeys(b->right, left_cols, right_cols, left_keys, right_keys, residuals);
+            return;
+        }
+    }
+    if (const auto* cmp = std::get_if<opt::ComparisonExpr>(&cond->node)) {
+        if (cmp->op == opt::CompOp::kEq) {
+            const auto* cl = std::get_if<opt::ColumnRefExpr>(&cmp->left->node);
+            const auto* cr = std::get_if<opt::ColumnRefExpr>(&cmp->right->node);
+            if (cl && cr) {
+                auto ll = FindColPos(left_cols, cl->column_id);
+                auto rr = FindColPos(right_cols, cr->column_id);
+                if (ll && rr) {
+                    left_keys.push_back(*ll);
+                    right_keys.push_back(*rr);
+                    return;
+                }
+                auto lr = FindColPos(left_cols, cr->column_id);
+                auto rl = FindColPos(right_cols, cl->column_id);
+                if (lr && rl) {
+                    left_keys.push_back(*lr);
+                    right_keys.push_back(*rl);
+                    return;
+                }
+            }
+        }
+    }
+    residuals.push_back(cond);
+}
+
+opt::ScalarExprPtr CombineConjuncts(const std::vector<opt::ScalarExprPtr>& exprs) {
+    if (exprs.empty()) return nullptr;
+    opt::ScalarExprPtr acc = exprs[0];
+    for (size_t i = 1; i < exprs.size(); ++i) {
+        acc = opt::ScalarExpr::MakeAnd(acc, exprs[i]);
+    }
+    return acc;
+}
+
 LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::Catalog& catalog,
                            const std::unordered_set<opt::ColumnId>& needed_cols,
                            const std::vector<ZoneMapPredicate>& parent_zone_preds,
@@ -151,17 +205,29 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
 
     auto inject_pre_agg = [&](LoweredNode& child) {
         if (hooks.pre_agg_exprs.empty()) return;
-        std::vector<opt::ScalarExprPtr> exprs;
+        std::vector<ProjectOperator::ExprOrCustom> items;
         std::vector<opt::ColumnId> out_cols = child.cols;
-        exprs.reserve(child.cols.size() + hooks.pre_agg_exprs.size());
+        items.reserve(child.cols.size() + hooks.pre_agg_exprs.size());
         for (opt::ColumnId c : child.cols) {
-            exprs.push_back(opt::ScalarExpr::MakeCol(c));
+            items.push_back({opt::ScalarExpr::MakeCol(c), nullptr, vector::DataType::kInt64});
         }
         for (const auto& pa : hooks.pre_agg_exprs) {
-            exprs.push_back(pa.expr);
+            if (pa.custom_eval) {
+                auto fn_copy = pa.custom_eval;
+                auto cols_copy = child.cols;
+                auto types_copy = child.types;
+                items.push_back({nullptr,
+                                 [fn_copy, cols_copy, types_copy](const vector::DataChunk& in,
+                                                                  vector::ColumnVector& out) {
+                                     fn_copy(cols_copy, types_copy, in, out);
+                                 },
+                                 pa.custom_type});
+            } else {
+                items.push_back({pa.expr, nullptr, vector::DataType::kInt64});
+            }
             out_cols.push_back(pa.col_id);
         }
-        auto proj = std::make_unique<ProjectOperator>(child.cols, child.types, std::move(exprs),
+        auto proj = std::make_unique<ProjectOperator>(child.cols, child.types, std::move(items),
                                                       std::move(out_cols));
         child.cols = proj->OutputColumns();
         child.types = proj->OutputTypes();
@@ -286,17 +352,132 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                 next_pipe->dependencies.push_back(child.pipeline);
                 return LoweredNode{next_pipe, child.cols, child.types};
             },
-            [&](const opt::IndexScan&) -> LoweredNode {
-                throw std::runtime_error("IndexScan lowering is scheduled for Milestone 7");
+            [&](const opt::IndexScan& op) -> LoweredNode {
+                auto th = catalog.FromOptTableId(op.table_id);
+                const auto& tentry = catalog.GetTable(th);
+                auto ih = catalog.FromOptIndexId(op.index_id);
+                const auto& ientry = catalog.GetIndex(ih);
+
+                size_t key_table_col_idx = 0;
+                if (!ientry.key_columns.empty()) {
+                    key_table_col_idx = catalog.GetColumn(ientry.key_columns[0]).col_index;
+                }
+
+                std::vector<size_t> col_indices;
+                std::vector<opt::ColumnId> out_cols;
+                std::vector<vector::DataType> out_types;
+                for (size_t i = 0; i < tentry.column_handles.size(); ++i) {
+                    opt::ColumnId opt_cid = catalog.ToOptColumnId(tentry.column_handles[i]);
+                    if (needed_cols.empty() || needed_cols.contains(opt_cid) ||
+                        i == key_table_col_idx) {
+                        col_indices.push_back(i);
+                        out_cols.push_back(opt_cid);
+                        out_types.push_back(tentry.table->Schema().columns[i].PhysicalType());
+                    }
+                }
+
+                auto pipe = std::make_shared<Pipeline>();
+                pipe->source = std::make_unique<IndexScanSource>(
+                    tentry.table, ientry.btree, key_table_col_idx, std::move(col_indices),
+                    out_cols, op.pushed_predicate);
+                return LoweredNode{pipe, std::move(out_cols), std::move(out_types)};
             },
-            [&](const opt::HashJoin&) -> LoweredNode {
-                throw std::runtime_error("HashJoin lowering is scheduled for Milestone 7");
+            [&](const opt::HashJoin& op) -> LoweredNode {
+                auto left = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
+                auto right = LowerRecursive(node->children.at(1), catalog, needed_cols, {}, hooks);
+
+                std::vector<size_t> lkeys, rkeys;
+                std::vector<opt::ScalarExprPtr> residuals;
+                ExtractJoinKeys(op.condition, left.cols, right.cols, lkeys, rkeys, residuals);
+                if (lkeys.empty()) {
+                    // Fallback to NestedLoopJoin if no equi-keys
+                    auto rsink = std::make_shared<MaterializeSink>(right.cols, right.types);
+                    right.pipeline->sink = rsink;
+                    auto lsrc = std::make_unique<PipelineSourceAdapter>(
+                        std::move(left.pipeline->source), std::move(left.pipeline->operators));
+                    auto jsrc = std::make_unique<NestedLoopJoinSource>(
+                        std::move(lsrc), rsink, op.join_type, op.condition);
+                    auto out_cols = jsrc->OutputColumns();
+                    auto out_types = jsrc->OutputTypes();
+                    auto pipe = std::make_shared<Pipeline>();
+                    pipe->source = std::move(jsrc);
+                    pipe->dependencies = left.pipeline->dependencies;
+                    pipe->dependencies.push_back(right.pipeline);
+                    return LoweredNode{pipe, std::move(out_cols), std::move(out_types)};
+                }
+
+                auto bsink = std::make_shared<HashJoinBuildSink>(right.cols, right.types,
+                                                                 std::move(rkeys));
+                right.pipeline->sink = bsink;
+
+                auto probe_src = std::make_unique<PipelineSourceAdapter>(
+                    std::move(left.pipeline->source), std::move(left.pipeline->operators));
+                auto jsrc = std::make_unique<HashJoinSource>(
+                    std::move(probe_src), bsink, op.join_type, std::move(lkeys),
+                    CombineConjuncts(residuals));
+
+                auto out_cols = jsrc->OutputColumns();
+                auto out_types = jsrc->OutputTypes();
+                auto pipe = std::make_shared<Pipeline>();
+                pipe->source = std::move(jsrc);
+                pipe->dependencies = left.pipeline->dependencies;
+                pipe->dependencies.push_back(right.pipeline);
+                return LoweredNode{pipe, std::move(out_cols), std::move(out_types)};
             },
-            [&](const opt::SortMergeJoin&) -> LoweredNode {
-                throw std::runtime_error("SortMergeJoin lowering is scheduled for Milestone 7");
+            [&](const opt::SortMergeJoin& op) -> LoweredNode {
+                auto left = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
+                auto right = LowerRecursive(node->children.at(1), catalog, needed_cols, {}, hooks);
+
+                std::vector<size_t> lkeys, rkeys;
+                std::vector<opt::ScalarExprPtr> residuals;
+                if (!op.left_keys.empty() && op.left_keys.size() == op.right_keys.size()) {
+                    for (size_t i = 0; i < op.left_keys.size(); ++i) {
+                        lkeys.push_back(*FindColPos(left.cols, op.left_keys[i]));
+                        rkeys.push_back(*FindColPos(right.cols, op.right_keys[i]));
+                    }
+                    std::vector<size_t> dummy_l, dummy_r;
+                    ExtractJoinKeys(op.condition, left.cols, right.cols, dummy_l, dummy_r,
+                                    residuals);
+                } else {
+                    ExtractJoinKeys(op.condition, left.cols, right.cols, lkeys, rkeys, residuals);
+                }
+
+                auto rsink = std::make_shared<MaterializeSink>(right.cols, right.types);
+                right.pipeline->sink = rsink;
+
+                auto lsrc = std::make_unique<PipelineSourceAdapter>(
+                    std::move(left.pipeline->source), std::move(left.pipeline->operators));
+                auto jsrc = std::make_unique<SortMergeJoinSource>(
+                    std::move(lsrc), rsink, op.join_type, std::move(lkeys), std::move(rkeys),
+                    CombineConjuncts(residuals));
+
+                auto out_cols = jsrc->OutputColumns();
+                auto out_types = jsrc->OutputTypes();
+                auto pipe = std::make_shared<Pipeline>();
+                pipe->source = std::move(jsrc);
+                pipe->dependencies = left.pipeline->dependencies;
+                pipe->dependencies.push_back(right.pipeline);
+                return LoweredNode{pipe, std::move(out_cols), std::move(out_types)};
             },
-            [&](const opt::NestedLoopJoin&) -> LoweredNode {
-                throw std::runtime_error("NestedLoopJoin lowering is scheduled for Milestone 7");
+            [&](const opt::NestedLoopJoin& op) -> LoweredNode {
+                auto left = LowerRecursive(node->children.at(0), catalog, needed_cols, {}, hooks);
+                auto right = LowerRecursive(node->children.at(1), catalog, needed_cols, {}, hooks);
+
+                auto rsink = std::make_shared<MaterializeSink>(right.cols, right.types);
+                right.pipeline->sink = rsink;
+
+                auto lsrc = std::make_unique<PipelineSourceAdapter>(
+                    std::move(left.pipeline->source), std::move(left.pipeline->operators));
+                auto jsrc = std::make_unique<NestedLoopJoinSource>(
+                    std::move(lsrc), rsink, op.join_type, op.condition);
+
+                auto out_cols = jsrc->OutputColumns();
+                auto out_types = jsrc->OutputTypes();
+                auto pipe = std::make_shared<Pipeline>();
+                pipe->source = std::move(jsrc);
+                pipe->dependencies = left.pipeline->dependencies;
+                pipe->dependencies.push_back(right.pipeline);
+                return LoweredNode{pipe, std::move(out_cols), std::move(out_types)};
             },
         },
         node->op);
@@ -352,6 +533,7 @@ PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& phys
             pa.expr->CollectColumns(cols);
             needed_cols.insert(cols.begin(), cols.end());
         }
+        needed_cols.insert(pa.referenced_cols.begin(), pa.referenced_cols.end());
     }
     for (const auto& pe : hooks.post_project_exprs) {
         if (pe) {

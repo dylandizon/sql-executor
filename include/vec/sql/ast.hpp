@@ -84,9 +84,22 @@ struct FunctionCallAst {
     bool is_star{false};
 };
 
+struct LikeExprAst {
+    ExprPtr expr;
+    std::string pattern;
+    bool negated{false};
+};
+
+struct CaseExprAst {
+    ExprPtr when_cond;
+    ExprPtr then_expr;
+    ExprPtr else_expr;
+};
+
 struct Expr {
     std::variant<LiteralAst, DateLiteralAst, IntervalLiteralAst, ColumnRefAst, UnaryExprAst,
-                 BinaryExprAst, BetweenExprAst, InListExprAst, IsNullExprAst, FunctionCallAst>
+                 BinaryExprAst, BetweenExprAst, InListExprAst, IsNullExprAst, FunctionCallAst,
+                 LikeExprAst, CaseExprAst>
         node;
 };
 

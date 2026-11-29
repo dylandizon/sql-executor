@@ -5,6 +5,7 @@ add_executable(vec_tests
     test_simd_expr.cpp
     test_pipeline_exec.cpp
     test_sql_frontend.cpp
+    test_joins_tpch.cpp
 )
 
 target_link_libraries(vec_tests
@@ -17,4 +18,4 @@ vec_set_project_warnings(vec_tests)
 vec_enable_sanitizers(vec_tests)
 
 include(GoogleTest)
-gtest_discover_tests(vec_tests)
+gtest_discover_tests(vec_tests DISCOVERY_TIMEOUT 30)

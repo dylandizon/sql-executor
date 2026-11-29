@@ -183,9 +183,15 @@ ExprPtr Parser::ParseComparison() {
 
     bool negated = false;
     if (Peek().type == TokenType::kNot &&
-        (Peek(1).type == TokenType::kBetween || Peek(1).type == TokenType::kIn)) {
+        (Peek(1).type == TokenType::kBetween || Peek(1).type == TokenType::kIn ||
+         Peek(1).type == TokenType::kLike)) {
         Match(TokenType::kNot);
         negated = true;
+    }
+
+    if (Match(TokenType::kLike)) {
+        const auto& pat = Expect(TokenType::kStringLiteral, "expected pattern string after LIKE");
+        return std::make_shared<Expr>(Expr{LikeExprAst{left, pat.text, negated}});
     }
 
     if (Match(TokenType::kBetween)) {
@@ -280,6 +286,20 @@ ExprPtr Parser::ParsePrimary() {
     }
     if (Match(TokenType::kFalse)) {
         return std::make_shared<Expr>(Expr{LiteralAst{false}});
+    }
+    if (Match(TokenType::kCase)) {
+        Expect(TokenType::kWhen, "expected WHEN after CASE");
+        auto when_cond = ParseExpr();
+        Expect(TokenType::kThen, "expected THEN after WHEN condition");
+        auto then_expr = ParseExpr();
+        ExprPtr else_expr;
+        if (Match(TokenType::kElse)) {
+            else_expr = ParseExpr();
+        } else {
+            else_expr = std::make_shared<Expr>(Expr{LiteralAst{int64_t{0}}});
+        }
+        Expect(TokenType::kEnd, "expected END after CASE");
+        return std::make_shared<Expr>(Expr{CaseExprAst{when_cond, then_expr, else_expr}});
     }
     if (Match(TokenType::kDate)) {
         const auto& tok = Expect(TokenType::kStringLiteral, "expected date string after DATE");

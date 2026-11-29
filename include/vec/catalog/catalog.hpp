@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "opt/catalog/catalog.hpp"
+#include "vec/storage/btree.hpp"
 #include "vec/storage/stats.hpp"
 #include "vec/storage/table.hpp"
 
@@ -62,6 +63,7 @@ struct IndexEntry {
     std::vector<ColumnHandle> key_columns;
     std::vector<bool> ascending;
     bool is_unique{false};
+    std::shared_ptr<storage::BPlusTree> btree;
 };
 
 /// Engine catalog owning storage tables, statistics, and bidirectional handle <-> libopt ID

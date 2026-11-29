@@ -44,6 +44,12 @@ enum class TokenType : uint16_t {
     kInner,
     kLeft,
     kOn,
+    kCase,
+    kWhen,
+    kThen,
+    kElse,
+    kEnd,
+    kLike,
 
     // Punctuation & Operators
     kComma,

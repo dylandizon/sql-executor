@@ -14,6 +14,11 @@ namespace vec::exec {
 struct PreAggProjection {
     opt::ColumnId col_id;
     opt::ScalarExprPtr expr;
+    std::function<void(const std::vector<opt::ColumnId>&, const std::vector<vector::DataType>&,
+                       const vector::DataChunk&, vector::ColumnVector&)>
+        custom_eval;
+    std::vector<opt::ColumnId> referenced_cols;
+    vector::DataType custom_type{vector::DataType::kFloat64};
 };
 
 struct LoweringHooks {
