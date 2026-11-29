@@ -153,3 +153,13 @@
 - Implemented `GetTpchQueries`, `RunTpchBenchmark`, and `FormatTpchBenchmarkTable` (`include/vec/sql/tpch_benchmark.hpp`, `src/sql/tpch_benchmark.cpp`) covering Q1, Q3, Q5, Q6, Q9, Q10, Q12, Q14, Q18, and Q19 with finite-output validation and aligned timing/sample output.
 - Extracted `CliRunner` (`include/vec/cli/cli_runner.hpp`, `src/cli/cli_runner.cpp`) and updated `vec-sql` (`src/cli/main.cpp`) with `.explain_analyze <sql>`, `.benchmark tpch`, `.dump_plan <file> <sql>`, and `.replay_plan <file>`.
 - Added end-to-end CLI and TPC-H benchmark tests in `tests/test_cli_benchmark.cpp` (`51/51` CTest tests passing across `asan-ubsan`, `tsan`, and `release`).
+
+---
+
+## Milestone 10.4: Google Benchmark Suite & `perf stat` Scripts
+**Status:** Complete
+
+### Completed
+- Added Google Benchmark suite in `bench/bench_operators.cpp` (`bench/CMakeLists.txt`) covering `BM_Filter` (10%/50%/90% selectivity), `BM_HashJoin` (1/4 threads), `BM_HashAggregate` (1/4 threads), and `BM_TpchQuery` across all 10 supported TPC-H queries (`Q1`–`Q19`).
+- Added `scripts/perf_tpch.sh` to run `perf stat` (`cycles`, `instructions`, `L1-dcache-loads`, `L1-dcache-load-misses`, `LLC-loads`, `LLC-load-misses`, `branches`, `branch-misses`) on Linux and skip gracefully when `perf` or hardware counters are unavailable.
+- Verified `vec_benchmarks` execution in `release` mode and confirmed `51/51` CTest tests pass across `asan-ubsan`, `tsan`, and `release`.
