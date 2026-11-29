@@ -1,0 +1,15 @@
+add_executable(vec_tests
+    test_libopt_smoke.cpp
+)
+
+target_link_libraries(vec_tests
+    PRIVATE
+        libvec
+        GTest::gtest_main
+)
+
+vec_set_project_warnings(vec_tests)
+vec_enable_sanitizers(vec_tests)
+
+include(GoogleTest)
+gtest_discover_tests(vec_tests)

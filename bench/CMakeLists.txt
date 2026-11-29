@@ -1,0 +1,12 @@
+add_executable(vec_benchmarks
+    bench_smoke.cpp
+)
+
+target_link_libraries(vec_benchmarks
+    PRIVATE
+        libvec
+        benchmark::benchmark_main
+)
+
+vec_set_project_warnings(vec_benchmarks)
+vec_enable_sanitizers(vec_benchmarks)

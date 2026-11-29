@@ -1,0 +1,28 @@
+# Build directories
+build/
+build-*/
+out/
+cmake-build-*/
+
+# IDE & Editor
+.vscode/
+.idea/
+.vs/
+*.swp
+*.swo
+*~
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+
+# CMake / Ninja / Clangd
+compile_commands.json
+.cache/
+Testing/
