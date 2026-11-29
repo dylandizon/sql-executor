@@ -55,6 +55,7 @@ add_library(libvec
     src/storage/btree.cpp
     src/expr/simd_ops.cpp
     src/expr/expr_evaluator.cpp
+    src/expr/like_ops.cpp
     src/exec/pipeline.cpp
     src/exec/thread_pool.cpp
     src/exec/operators.cpp

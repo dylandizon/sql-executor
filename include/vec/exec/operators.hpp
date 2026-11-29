@@ -96,6 +96,32 @@ private:
     vector::SelectionVector sel_;
 };
 
+/// Custom filter operator for post-optimizer predicates (e.g., LIKE, IN-subquery hash set).
+class CustomFilterOperator final : public PushOperator {
+public:
+    using FilterFn = std::function<size_t(
+        const std::vector<opt::ColumnId>&, const std::vector<vector::DataType>&,
+        const vector::DataChunk&, vector::SelectionVector&)>;
+
+    CustomFilterOperator(FilterFn fn, std::vector<opt::ColumnId> schema_cols,
+                         std::vector<vector::DataType> schema_types);
+
+    const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
+        return schema_cols_;
+    }
+    const std::vector<vector::DataType>& OutputTypes() const noexcept override {
+        return schema_types_;
+    }
+    void Execute(vector::DataChunk& input, vector::DataChunk& output) override;
+    std::unique_ptr<PushOperator> Clone() const override;
+
+private:
+    FilterFn fn_;
+    std::vector<opt::ColumnId> schema_cols_;
+    std::vector<vector::DataType> schema_types_;
+    vector::SelectionVector sel_;
+};
+
 /// Projection operator supporting column pass-through, computed ScalarExprs, and custom evaluators.
 class ProjectOperator final : public PushOperator {
 public:

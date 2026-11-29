@@ -204,6 +204,10 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
     }
 
     auto inject_pre_agg = [&](LoweredNode& child) {
+        for (const auto& pjf : hooks.post_join_filters) {
+            child.pipeline->operators.push_back(
+                std::make_unique<CustomFilterOperator>(pjf.fn, child.cols, child.types));
+        }
         if (hooks.pre_agg_exprs.empty()) return;
         std::vector<ProjectOperator::ExprOrCustom> items;
         std::vector<opt::ColumnId> out_cols = child.cols;
@@ -527,6 +531,9 @@ PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& phys
                                             const LoweringHooks& hooks) const {
     std::unordered_set<opt::ColumnId> needed_cols;
     CollectReferencedCols(physical_plan, needed_cols);
+    for (const auto& pjf : hooks.post_join_filters) {
+        needed_cols.insert(pjf.referenced_cols.begin(), pjf.referenced_cols.end());
+    }
     for (const auto& pa : hooks.pre_agg_exprs) {
         if (pa.expr) {
             std::set<opt::ColumnId> cols;
@@ -544,6 +551,62 @@ PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& phys
     }
 
     auto lowered = LowerRecursive(physical_plan, catalog_, needed_cols, {}, hooks);
+    if (hooks.fallback_agg.has_value()) {
+        for (const auto& pjf : hooks.post_join_filters) {
+            lowered.pipeline->operators.push_back(
+                std::make_unique<CustomFilterOperator>(pjf.fn, lowered.cols, lowered.types));
+        }
+        if (!hooks.pre_agg_exprs.empty()) {
+            std::vector<ProjectOperator::ExprOrCustom> items;
+            std::vector<opt::ColumnId> out_cols = lowered.cols;
+            items.reserve(lowered.cols.size() + hooks.pre_agg_exprs.size());
+            for (opt::ColumnId c : lowered.cols) {
+                items.push_back({opt::ScalarExpr::MakeCol(c), nullptr, vector::DataType::kInt64});
+            }
+            for (const auto& pa : hooks.pre_agg_exprs) {
+                if (pa.custom_eval) {
+                    auto fn_copy = pa.custom_eval;
+                    auto cols_copy = lowered.cols;
+                    auto types_copy = lowered.types;
+                    items.push_back({nullptr,
+                                     [fn_copy, cols_copy, types_copy](const vector::DataChunk& in,
+                                                                      vector::ColumnVector& out) {
+                                         fn_copy(cols_copy, types_copy, in, out);
+                                     },
+                                     pa.custom_type});
+                } else {
+                    items.push_back({pa.expr, nullptr, vector::DataType::kInt64});
+                }
+                out_cols.push_back(pa.col_id);
+            }
+            auto proj = std::make_unique<ProjectOperator>(lowered.cols, lowered.types,
+                                                          std::move(items), std::move(out_cols));
+            lowered.cols = proj->OutputColumns();
+            lowered.types = proj->OutputTypes();
+            lowered.pipeline->operators.push_back(std::move(proj));
+        }
+        const auto& fa = *hooks.fallback_agg;
+        auto sink = std::make_shared<HashAggregateSink>(
+            lowered.cols, lowered.types, fa.group_by_cols, fa.agg_exprs);
+        lowered.cols = sink->OutputColumns();
+        lowered.types = sink->OutputTypes();
+        lowered.pipeline->sink = sink;
+
+        auto agg_pipe = std::make_shared<Pipeline>();
+        agg_pipe->source = std::make_unique<LazySinkSource>(sink, lowered.cols, lowered.types);
+        agg_pipe->dependencies.push_back(lowered.pipeline);
+        lowered.pipeline = agg_pipe;
+
+        if (!fa.sort_keys.empty()) {
+            auto ssink = std::make_shared<SortSink>(lowered.cols, lowered.types, fa.sort_keys);
+            lowered.pipeline->sink = ssink;
+            auto sort_pipe = std::make_shared<Pipeline>();
+            sort_pipe->source =
+                std::make_unique<LazySinkSource>(ssink, lowered.cols, lowered.types);
+            sort_pipe->dependencies.push_back(lowered.pipeline);
+            lowered.pipeline = sort_pipe;
+        }
+    }
     if (hooks.having_pred) {
         lowered.pipeline->operators.push_back(
             std::make_unique<FilterOperator>(hooks.having_pred, lowered.cols, lowered.types));

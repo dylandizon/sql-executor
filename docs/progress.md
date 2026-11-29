@@ -107,3 +107,19 @@
 - `BM_ParallelQ1`: 1T `247.7 ms` -> 2T `133.9 ms` (**1.85x**), 4T `124.7 ms` (**1.99x**), 8T `126.3 ms`.
 - `BM_ParallelQ6`: 1T `126.8 ms` -> 2T `123.7 ms`, 4T `122.7 ms`, 8T `131.9 ms`.
 - **Shortfall Analysis (<4x at 8T):** The host CPU has 4 physical cores (8 SMT threads) sharing L3/memory bandwidth; additionally, per-row `std::vector<ScalarValue>` allocation in `HashAggregateSink::Consume` and eager `CopyTo` in `FilterOperator::Execute` create allocator/bandwidth contention at >2 threads. These hot paths are targeted for optimization in Milestone 12.
+
+---
+
+## Milestone 9: Extended SQL & TPC-H Tier 3
+**Status:** Complete
+
+### Completed
+- Implemented `CompiledLikePattern` and `FilterLikeColumn` (`include/vec/expr/like_ops.hpp`, `src/expr/like_ops.cpp`) with fast inline 4-byte prefix matching for `abc%`, suffix `%abc`, contains `%abc%`, and general `%`/`_` wildcards.
+- Extended AST, Lexer, and Parser with `EXTRACT(YEAR|MONTH|DAY FROM ...)`, multi-branch `CASE WHEN ... THEN ... ELSE ... END`, `IN (SELECT ...)`, and derived tables `FROM (SELECT ...) AS alias`.
+- Implemented engine-side rewrites in `Binder` (`src/sql/binder.cpp`), `CustomFilterOperator` (`operators.*`), and `FallbackAggregate` (`plan_lowering.*`) so `libopt` remains unmodified:
+  - Derived-table flattening (`FlattenDerivedFrom`) for Q9.
+  - Uncorrelated `IN (SELECT ...)` execution + O(1) hash-set `PostJoinFilter` for Q18.
+  - `LIKE` predicates in `WHERE` via `PostJoinFilter` for Q9.
+  - Common equi-join factor extraction across `OR` branches for Q19 (`p_partkey = l_partkey` -> `HashJoin`).
+  - General `CASE WHEN` and `EXTRACT` in `pre_agg_exprs` for Q9 & Q12, plus `FallbackAggregate` when `GROUP BY` uses computed expressions (`EXTRACT(YEAR FROM o_orderdate)`) without `opt::Catalog` column IDs.
+- Added `LikeOpsTest` and `TpchTier3Test.Q9Q12Q18Q19EndToEnd` (running at 4 threads) in `tests/test_tpch_tier3.cpp`.

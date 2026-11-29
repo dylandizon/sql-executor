@@ -36,7 +36,7 @@ TokenType KeywordOrIdent(std::string_view text) {
         {"ON", TokenType::kOn},         {"CASE", TokenType::kCase},
         {"WHEN", TokenType::kWhen},     {"THEN", TokenType::kThen},
         {"ELSE", TokenType::kElse},     {"END", TokenType::kEnd},
-        {"LIKE", TokenType::kLike},
+        {"LIKE", TokenType::kLike},     {"EXTRACT", TokenType::kExtract},
     };
     auto it = kKeywords.find(ToUpperAscii(text));
     return (it != kKeywords.end()) ? it->second : TokenType::kIdentifier;

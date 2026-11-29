@@ -7,6 +7,7 @@
 #include "opt/ir/plan_node.hpp"
 #include "opt/ir/scalar_expr.hpp"
 #include "vec/catalog/catalog.hpp"
+#include "vec/exec/operators.hpp"
 #include "vec/exec/pipeline.hpp"
 
 namespace vec::exec {
@@ -21,8 +22,21 @@ struct PreAggProjection {
     vector::DataType custom_type{vector::DataType::kFloat64};
 };
 
+struct PostJoinFilter {
+    CustomFilterOperator::FilterFn fn;
+    std::vector<opt::ColumnId> referenced_cols;
+};
+
+struct FallbackAggregate {
+    std::vector<opt::ColumnId> group_by_cols;
+    std::vector<opt::AggExpr> agg_exprs;
+    std::vector<opt::SortKey> sort_keys;
+};
+
 struct LoweringHooks {
     std::vector<PreAggProjection> pre_agg_exprs;
+    std::vector<PostJoinFilter> post_join_filters;
+    std::optional<FallbackAggregate> fallback_agg;
     opt::ScalarExprPtr having_pred;
     std::vector<opt::ScalarExprPtr> post_project_exprs;
     std::vector<opt::ColumnId> post_project_col_ids;

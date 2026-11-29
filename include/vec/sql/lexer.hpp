@@ -50,6 +50,7 @@ enum class TokenType : uint16_t {
     kElse,
     kEnd,
     kLike,
+    kExtract,
 
     // Punctuation & Operators
     kComma,

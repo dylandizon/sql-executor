@@ -11,6 +11,7 @@ namespace vec::sql {
 
 struct Expr;
 using ExprPtr = std::shared_ptr<Expr>;
+struct SelectStatement;
 
 struct LiteralAst {
     std::variant<int64_t, double, std::string, bool> value;
@@ -90,16 +91,31 @@ struct LikeExprAst {
     bool negated{false};
 };
 
-struct CaseExprAst {
+struct CaseBranch {
     ExprPtr when_cond;
     ExprPtr then_expr;
+};
+
+struct CaseExprAst {
+    std::vector<CaseBranch> branches;
     ExprPtr else_expr;
+};
+
+struct ExtractExprAst {
+    IntervalUnit unit{IntervalUnit::kYear};
+    ExprPtr child;
+};
+
+struct InSubqueryExprAst {
+    ExprPtr expr;
+    std::shared_ptr<SelectStatement> subquery;
+    bool negated{false};
 };
 
 struct Expr {
     std::variant<LiteralAst, DateLiteralAst, IntervalLiteralAst, ColumnRefAst, UnaryExprAst,
                  BinaryExprAst, BetweenExprAst, InListExprAst, IsNullExprAst, FunctionCallAst,
-                 LikeExprAst, CaseExprAst>
+                 LikeExprAst, CaseExprAst, ExtractExprAst, InSubqueryExprAst>
         node;
 };
 
@@ -112,6 +128,7 @@ struct SelectItem {
 struct TableRef {
     std::string name;
     std::optional<std::string> alias;
+    std::shared_ptr<SelectStatement> subquery;
 };
 
 struct JoinClause {

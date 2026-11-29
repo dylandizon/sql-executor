@@ -34,6 +34,10 @@ struct BoundQuery {
 
     // Optional computed expressions evaluated before Aggregate (e.g., SUM(a * b))
     std::vector<ComputedCol> pre_agg_exprs;
+    // Optional post-join/post-scan custom filters (e.g., LIKE, IN-subquery)
+    std::vector<exec::PostJoinFilter> post_join_filters;
+    // Optional engine-side aggregate+sort fallback when GROUP BY uses computed expressions
+    std::optional<exec::FallbackAggregate> fallback_agg;
     // Optional post-aggregate HAVING predicate
     opt::ScalarExprPtr having_pred;
     // Final SELECT expressions (if computed/reordered) and column names

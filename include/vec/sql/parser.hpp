@@ -14,6 +14,8 @@ public:
 
     SelectStatement ParseSelect();
 
+    friend SelectStatement ParseSql(std::string_view sql);
+
 private:
     const Token& Peek(size_t offset = 0) const noexcept;
     bool Match(TokenType type) noexcept;

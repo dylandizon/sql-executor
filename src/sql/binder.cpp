@@ -8,7 +8,10 @@
 #include <unordered_set>
 
 #include "opt/ir/plan_builder.hpp"
+#include "opt/optimizer/optimizer.hpp"
+#include "vec/exec/plan_lowering.hpp"
 #include "vec/expr/expr_evaluator.hpp"
+#include "vec/expr/like_ops.hpp"
 #include "vec/storage/types_util.hpp"
 
 namespace vec::sql {
@@ -53,63 +56,139 @@ bool ContainsAggregate(const ExprPtr& expr) {
             [](const FunctionCallAst&) { return true; },
             [](const LikeExprAst& e) { return ContainsAggregate(e.expr); },
             [](const CaseExprAst& e) {
-                return ContainsAggregate(e.when_cond) || ContainsAggregate(e.then_expr) ||
-                       ContainsAggregate(e.else_expr);
+                for (const auto& b : e.branches) {
+                    if (ContainsAggregate(b.when_cond) || ContainsAggregate(b.then_expr)) {
+                        return true;
+                    }
+                }
+                return ContainsAggregate(e.else_expr);
             },
+            [](const ExtractExprAst& e) { return ContainsAggregate(e.child); },
+            [](const InSubqueryExprAst& e) { return ContainsAggregate(e.expr); },
         },
         expr->node);
 }
 
-bool ContainsCaseOrLike(const ExprPtr& expr) {
-    if (!expr) return false;
+ExprPtr SubstituteAliases(const ExprPtr& expr,
+                          const std::unordered_map<std::string, ExprPtr>& alias_map) {
+    if (!expr) return nullptr;
     return std::visit(
         Overloaded{
-            [](const LiteralAst&) { return false; },
-            [](const DateLiteralAst&) { return false; },
-            [](const IntervalLiteralAst&) { return false; },
-            [](const ColumnRefAst&) { return false; },
-            [](const UnaryExprAst& e) { return ContainsCaseOrLike(e.child); },
-            [](const BinaryExprAst& e) {
-                return ContainsCaseOrLike(e.left) || ContainsCaseOrLike(e.right);
-            },
-            [](const BetweenExprAst& e) {
-                return ContainsCaseOrLike(e.expr) || ContainsCaseOrLike(e.low) ||
-                       ContainsCaseOrLike(e.high);
-            },
-            [](const InListExprAst& e) {
-                if (ContainsCaseOrLike(e.expr)) return true;
-                for (const auto& v : e.values) {
-                    if (ContainsCaseOrLike(v)) return true;
+            [&](const ColumnRefAst& cr) -> ExprPtr {
+                if (!cr.table.has_value()) {
+                    auto it = alias_map.find(ToLowerAscii(cr.column));
+                    if (it != alias_map.end()) return it->second;
                 }
-                return false;
+                return expr;
             },
-            [](const IsNullExprAst& e) { return ContainsCaseOrLike(e.child); },
-            [](const FunctionCallAst&) { return false; },
-            [](const LikeExprAst&) { return true; },
-            [](const CaseExprAst&) { return true; },
+            [&](const UnaryExprAst& u) -> ExprPtr {
+                return std::make_shared<Expr>(
+                    Expr{UnaryExprAst{u.op, SubstituteAliases(u.child, alias_map)}});
+            },
+            [&](const BinaryExprAst& b) -> ExprPtr {
+                return std::make_shared<Expr>(Expr{BinaryExprAst{
+                    b.op, SubstituteAliases(b.left, alias_map),
+                    SubstituteAliases(b.right, alias_map)}});
+            },
+            [&](const BetweenExprAst& bw) -> ExprPtr {
+                return std::make_shared<Expr>(Expr{BetweenExprAst{
+                    SubstituteAliases(bw.expr, alias_map), SubstituteAliases(bw.low, alias_map),
+                    SubstituteAliases(bw.high, alias_map), bw.negated}});
+            },
+            [&](const InListExprAst& in) -> ExprPtr {
+                std::vector<ExprPtr> vals;
+                for (const auto& v : in.values) vals.push_back(SubstituteAliases(v, alias_map));
+                return std::make_shared<Expr>(Expr{InListExprAst{
+                    SubstituteAliases(in.expr, alias_map), std::move(vals), in.negated}});
+            },
+            [&](const IsNullExprAst& isn) -> ExprPtr {
+                return std::make_shared<Expr>(
+                    Expr{IsNullExprAst{SubstituteAliases(isn.child, alias_map), isn.is_not_null}});
+            },
+            [&](const FunctionCallAst& fn) -> ExprPtr {
+                FunctionCallAst out_fn{fn.name, {}, fn.is_star};
+                for (const auto& a : fn.args) out_fn.args.push_back(SubstituteAliases(a, alias_map));
+                return std::make_shared<Expr>(Expr{std::move(out_fn)});
+            },
+            [&](const LikeExprAst& lk) -> ExprPtr {
+                return std::make_shared<Expr>(Expr{LikeExprAst{
+                    SubstituteAliases(lk.expr, alias_map), lk.pattern, lk.negated}});
+            },
+            [&](const CaseExprAst& ce) -> ExprPtr {
+                CaseExprAst out_ce;
+                for (const auto& b : ce.branches) {
+                    out_ce.branches.push_back({SubstituteAliases(b.when_cond, alias_map),
+                                               SubstituteAliases(b.then_expr, alias_map)});
+                }
+                out_ce.else_expr = SubstituteAliases(ce.else_expr, alias_map);
+                return std::make_shared<Expr>(Expr{std::move(out_ce)});
+            },
+            [&](const ExtractExprAst& ex) -> ExprPtr {
+                return std::make_shared<Expr>(
+                    Expr{ExtractExprAst{ex.unit, SubstituteAliases(ex.child, alias_map)}});
+            },
+            [&](const auto&) -> ExprPtr { return expr; },
         },
         expr->node);
 }
 
-bool MatchLikePattern(std::string_view text, std::string_view pattern) {
-    size_t ti = 0, pi = 0;
-    size_t star_p = std::string_view::npos, star_t = 0;
-    while (ti < text.size()) {
-        if (pi < pattern.size() && (pattern[pi] == '_' || pattern[pi] == text[ti])) {
-            ++ti;
-            ++pi;
-        } else if (pi < pattern.size() && pattern[pi] == '%') {
-            star_p = pi++;
-            star_t = ti;
-        } else if (star_p != std::string_view::npos) {
-            pi = star_p + 1;
-            ti = ++star_t;
-        } else {
-            return false;
+SelectStatement FlattenDerivedFrom(const SelectStatement& outer) {
+    if (!outer.from.subquery) {
+        return outer;
+    }
+    const SelectStatement& inner = *outer.from.subquery;
+    if (!inner.group_by.empty() || inner.having || inner.limit.has_value()) {
+        throw std::runtime_error("Derived table with GROUP BY / HAVING / LIMIT is unsupported");
+    }
+
+    std::unordered_map<std::string, ExprPtr> alias_map;
+    for (const auto& item : inner.select_list) {
+        if (item.is_star) continue;
+        std::string name;
+        if (item.alias.has_value()) {
+            name = *item.alias;
+        } else if (const auto* cr = std::get_if<ColumnRefAst>(&item.expr->node)) {
+            name = cr->column;
+        }
+        if (!name.empty()) {
+            alias_map[ToLowerAscii(name)] = item.expr;
         }
     }
-    while (pi < pattern.size() && pattern[pi] == '%') ++pi;
-    return pi == pattern.size();
+
+    SelectStatement flat;
+    flat.from = inner.from;
+    flat.joins = inner.joins;
+    if (!outer.joins.empty()) {
+        flat.joins.insert(flat.joins.end(), outer.joins.begin(), outer.joins.end());
+    }
+
+    for (const auto& item : outer.select_list) {
+        if (item.is_star) {
+            flat.select_list.push_back(item);
+        } else {
+            flat.select_list.push_back(
+                SelectItem{SubstituteAliases(item.expr, alias_map), item.alias, false});
+        }
+    }
+
+    ExprPtr outer_where = outer.where ? SubstituteAliases(outer.where, alias_map) : nullptr;
+    if (inner.where && outer_where) {
+        flat.where = std::make_shared<Expr>(
+            Expr{BinaryExprAst{BinaryOp::kAnd, inner.where, outer_where}});
+    } else {
+        flat.where = inner.where ? inner.where : outer_where;
+    }
+
+    for (const auto& g : outer.group_by) {
+        flat.group_by.push_back(SubstituteAliases(g, alias_map));
+    }
+    flat.having = outer.having ? SubstituteAliases(outer.having, alias_map) : nullptr;
+    for (const auto& ob : outer.order_by) {
+        flat.order_by.push_back(
+            OrderByItem{SubstituteAliases(ob.expr, alias_map), ob.ascending});
+    }
+    flat.limit = outer.limit;
+    return flat;
 }
 
 int64_t AddMonthsEpochDays(int64_t epoch_days, int64_t months) {
@@ -198,6 +277,57 @@ void SplitAndConjuncts(const opt::ScalarExprPtr& expr, std::vector<opt::ScalarEx
         }
     }
     out.push_back(expr);
+}
+
+void SplitOrDisjuncts(const opt::ScalarExprPtr& expr, std::vector<opt::ScalarExprPtr>& out) {
+    if (!expr) return;
+    if (const auto* b = std::get_if<opt::LogicalBoolExpr>(&expr->node)) {
+        if (b->op == opt::BoolOp::kOr) {
+            SplitOrDisjuncts(b->left, out);
+            SplitOrDisjuncts(b->right, out);
+            return;
+        }
+    }
+    out.push_back(expr);
+}
+
+/// Factors out any common equi-join condition `colA = colB` that appears in EVERY OR branch
+/// (e.g., TPC-H Q19's `(p_partkey = l_partkey AND ...) OR (p_partkey = l_partkey AND ...) ...`).
+void ExtractCommonJoinFactorsFromOr(const opt::ScalarExprPtr& or_expr,
+                                    std::vector<opt::ScalarExprPtr>& out_factors) {
+    std::vector<opt::ScalarExprPtr> branches;
+    SplitOrDisjuncts(or_expr, branches);
+    if (branches.size() < 2) return;
+
+    std::vector<opt::ScalarExprPtr> first_conjs;
+    SplitAndConjuncts(branches[0], first_conjs);
+    for (const auto& cand : first_conjs) {
+        const auto* cmp = std::get_if<opt::ComparisonExpr>(&cand->node);
+        if (!cmp || cmp->op != opt::CompOp::kEq) continue;
+        if (!std::holds_alternative<opt::ColumnRefExpr>(cmp->left->node) ||
+            !std::holds_alternative<opt::ColumnRefExpr>(cmp->right->node)) {
+            continue;
+        }
+        bool in_all = true;
+        for (size_t i = 1; i < branches.size(); ++i) {
+            std::vector<opt::ScalarExprPtr> b_conjs;
+            SplitAndConjuncts(branches[i], b_conjs);
+            bool found = false;
+            for (const auto& bc : b_conjs) {
+                if (opt::ScalarExprEqual(cand, bc)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                in_all = false;
+                break;
+            }
+        }
+        if (in_all) {
+            out_factors.push_back(cand);
+        }
+    }
 }
 
 opt::ScalarExprPtr JoinConjuncts(const std::vector<opt::ScalarExprPtr>& exprs) {
@@ -392,16 +522,23 @@ opt::ScalarExprPtr Binder::BindExpr(const ExprPtr& expr) {
                 throw std::runtime_error("Aggregate function not allowed in this context");
             },
             [&](const LikeExprAst&) -> opt::ScalarExprPtr {
-                throw std::runtime_error("LIKE is currently supported inside CASE WHEN");
+                throw std::runtime_error("LIKE must be handled in WHERE or CASE WHEN");
             },
             [&](const CaseExprAst&) -> opt::ScalarExprPtr {
-                throw std::runtime_error("CASE is currently supported inside aggregates");
+                throw std::runtime_error("CASE must be handled inside aggregates or SELECT");
+            },
+            [&](const ExtractExprAst&) -> opt::ScalarExprPtr {
+                throw std::runtime_error("EXTRACT must be handled in SELECT / GROUP BY / aggregates");
+            },
+            [&](const InSubqueryExprAst&) -> opt::ScalarExprPtr {
+                throw std::runtime_error("IN (SELECT ...) must be handled in top-level WHERE");
             },
         },
         expr->node);
 }
 
-BoundQuery Binder::Bind(const SelectStatement& stmt) {
+BoundQuery Binder::Bind(const SelectStatement& raw_stmt) {
+    SelectStatement stmt = FlattenDerivedFrom(raw_stmt);
     scope_.clear();
 
     auto register_table_scope = [&](const TableRef& ref) -> std::pair<opt::TableId, std::vector<opt::ColumnId>> {
@@ -428,15 +565,140 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
 
     std::unordered_set<opt::ColumnId> bound_cols(first_cols.begin(), first_cols.end());
 
-    // Register all joined table scopes first so WHERE can be bound if comma-joins exist
     std::vector<std::pair<opt::TableId, std::vector<opt::ColumnId>>> join_tables;
     for (const auto& jc : stmt.joins) {
         join_tables.push_back(register_table_scope(jc.right));
     }
 
-    std::vector<opt::ScalarExprPtr> remaining_where;
+    BoundQuery out;
+    out.limit = stmt.limit;
+
+    // Extract LIKE and IN (SELECT ...) conjuncts from WHERE before calling BindExpr
+    std::vector<ExprPtr> ast_where_conjs;
     if (stmt.where) {
-        SplitAndConjuncts(BindExpr(stmt.where), remaining_where);
+        std::function<void(const ExprPtr&)> split_ast_and = [&](const ExprPtr& e) {
+            if (!e) return;
+            if (const auto* b = std::get_if<BinaryExprAst>(&e->node)) {
+                if (b->op == BinaryOp::kAnd) {
+                    split_ast_and(b->left);
+                    split_ast_and(b->right);
+                    return;
+                }
+            }
+            ast_where_conjs.push_back(e);
+        };
+        split_ast_and(stmt.where);
+    }
+
+    std::vector<opt::ScalarExprPtr> remaining_where;
+    for (const auto& wc : ast_where_conjs) {
+        if (const auto* lk = std::get_if<LikeExprAst>(&wc->node)) {
+            const auto* cr = std::get_if<ColumnRefAst>(&lk->expr->node);
+            if (!cr) throw std::runtime_error("LIKE requires column reference");
+            opt::ColumnId cid = ResolveColumn(*cr).opt_id;
+            auto compiled_pat = expr::CompiledLikePattern::Compile(lk->pattern);
+            bool negated = lk->negated;
+            exec::PostJoinFilter pjf;
+            pjf.referenced_cols = {cid};
+            pjf.fn = [cid, compiled_pat, negated](
+                         const std::vector<opt::ColumnId>& cols,
+                         const std::vector<vector::DataType>&,
+                         const vector::DataChunk& in, vector::SelectionVector& out_sel) -> size_t {
+                size_t col_idx = 0;
+                for (size_t i = 0; i < cols.size(); ++i) {
+                    if (cols[i] == cid) {
+                        col_idx = i;
+                        break;
+                    }
+                }
+                return expr::FilterLikeColumn(in.Column(col_idx), in.Size(), compiled_pat, negated,
+                                              out_sel);
+            };
+            out.post_join_filters.push_back(std::move(pjf));
+            continue;
+        }
+
+        if (const auto* in_sub = std::get_if<InSubqueryExprAst>(&wc->node)) {
+            const auto* cr = std::get_if<ColumnRefAst>(&in_sub->expr->node);
+            if (!cr) throw std::runtime_error("IN (SELECT ...) requires column reference");
+            const auto& col_b = ResolveColumn(*cr);
+            opt::ColumnId cid = col_b.opt_id;
+            bool negated = in_sub->negated;
+
+            // Execute uncorrelated subquery
+            Binder sub_binder(catalog_);
+            auto sub_bound = sub_binder.Bind(*in_sub->subquery);
+            opt::Optimizer sub_opt(catalog_.OptCatalog());
+            auto sub_opt_res = sub_opt.Optimize(sub_bound.logical_plan, sub_bound.required_props);
+            exec::LoweringHooks sub_hooks;
+            for (const auto& pa : sub_bound.pre_agg_exprs) {
+                sub_hooks.pre_agg_exprs.push_back(
+                    {pa.col_id, pa.expr, pa.custom_eval, pa.referenced_cols, pa.custom_type});
+            }
+            sub_hooks.post_join_filters = sub_bound.post_join_filters;
+            sub_hooks.having_pred = sub_bound.having_pred;
+            sub_hooks.post_project_exprs = sub_bound.post_project_exprs;
+            sub_hooks.post_project_col_ids = sub_bound.post_project_col_ids;
+            auto sub_qr = exec::ExecutePlan(catalog_, sub_opt_res.best_plan, sub_bound.limit,
+                                            sub_hooks, 1);
+
+            auto int_set = std::make_shared<std::unordered_set<int64_t>>();
+            auto str_set = std::make_shared<std::unordered_set<std::string>>();
+            for (size_t r = 0; r < sub_qr.TotalRows(); ++r) {
+                auto v = sub_qr.GetValue(r, 0);
+                if (std::holds_alternative<int64_t>(v)) {
+                    int_set->insert(std::get<int64_t>(v));
+                } else if (std::holds_alternative<vector::StringView>(v)) {
+                    str_set->insert(std::get<vector::StringView>(v).ToString());
+                }
+            }
+
+            exec::PostJoinFilter pjf;
+            pjf.referenced_cols = {cid};
+            pjf.fn = [cid, int_set, str_set, negated](
+                         const std::vector<opt::ColumnId>& cols,
+                         const std::vector<vector::DataType>& types,
+                         const vector::DataChunk& in, vector::SelectionVector& out_sel) -> size_t {
+                size_t col_idx = 0;
+                for (size_t i = 0; i < cols.size(); ++i) {
+                    if (cols[i] == cid) {
+                        col_idx = i;
+                        break;
+                    }
+                }
+                uint16_t* dst = out_sel.MutableData();
+                size_t matched = 0;
+                const auto& col = in.Column(col_idx);
+                if (types[col_idx] == vector::DataType::kInt64) {
+                    const int64_t* vals = col.Data<int64_t>();
+                    for (size_t r = 0; r < in.Size(); ++r) {
+                        if (!col.IsValid(r)) continue;
+                        bool hit = int_set->contains(vals[r]);
+                        if (negated) hit = !hit;
+                        if (hit) dst[matched++] = static_cast<uint16_t>(r);
+                    }
+                } else {
+                    const auto* vals = col.Data<vector::StringView>();
+                    for (size_t r = 0; r < in.Size(); ++r) {
+                        if (!col.IsValid(r)) continue;
+                        bool hit = str_set->contains(vals[r].ToString());
+                        if (negated) hit = !hit;
+                        if (hit) dst[matched++] = static_cast<uint16_t>(r);
+                    }
+                }
+                out_sel.SetCount(matched);
+                return matched;
+            };
+            out.post_join_filters.push_back(std::move(pjf));
+            continue;
+        }
+
+        auto bound_wc = BindExpr(wc);
+        SplitAndConjuncts(bound_wc, remaining_where);
+        // Extract common join-key factors from OR predicates (e.g., TPC-H Q19)
+        if (!stmt.joins.empty()) {
+            ExtractCommonJoinFactorsFromOr(bound_wc, remaining_where);
+        }
     }
 
     for (size_t i = 0; i < stmt.joins.size(); ++i) {
@@ -449,7 +711,6 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
         if (jc.condition) {
             join_cond = BindExpr(jc.condition);
         } else {
-            // Comma-join: extract predicates from WHERE connecting bound_cols and rcol_set
             std::vector<opt::ScalarExprPtr> extracted;
             std::vector<opt::ScalarExprPtr> kept;
             for (const auto& w : remaining_where) {
@@ -494,88 +755,182 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
         }
     }
 
-    BoundQuery out;
-    out.limit = stmt.limit;
+    // Helper for EXTRACT(YEAR/MONTH/DAY FROM col)
+    auto bind_extract_pre_agg = [&](const ExtractExprAst& ex) -> ComputedCol {
+        const auto* cr = std::get_if<ColumnRefAst>(&ex.child->node);
+        if (!cr) throw std::runtime_error("EXTRACT requires column reference");
+        opt::ColumnId date_col = ResolveColumn(*cr).opt_id;
+        IntervalUnit unit = ex.unit;
+        opt::ColumnId synth_id{next_synth_id_++};
+        ComputedCol cc;
+        cc.col_id = synth_id;
+        cc.referenced_cols = {date_col};
+        cc.custom_type = vector::DataType::kInt64;
+        cc.custom_eval = [date_col, unit](const std::vector<opt::ColumnId>& cols,
+                                          const std::vector<vector::DataType>&,
+                                          const vector::DataChunk& in,
+                                          vector::ColumnVector& out_vec) {
+            size_t col_idx = 0;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                if (cols[i] == date_col) {
+                    col_idx = i;
+                    break;
+                }
+            }
+            out_vec.Reset();
+            const int64_t* days = in.Column(col_idx).Data<int64_t>();
+            int64_t* dst = out_vec.MutableData<int64_t>();
+            for (size_t r = 0; r < in.Size(); ++r) {
+                if (!in.Column(col_idx).IsValid(r)) {
+                    out_vec.Validity().SetInvalid(r);
+                    continue;
+                }
+                int64_t y = 0;
+                unsigned m = 0;
+                unsigned d = 0;
+                storage::CivilFromDays(days[r], y, m, d);
+                if (unit == IntervalUnit::kYear) {
+                    dst[r] = y;
+                } else if (unit == IntervalUnit::kMonth) {
+                    dst[r] = static_cast<int64_t>(m);
+                } else {
+                    dst[r] = static_cast<int64_t>(d);
+                }
+            }
+        };
+        return cc;
+    };
+
+    // Generalized CASE WHEN ... THEN ... ELSE ... END evaluator
+    auto bind_case_pre_agg = [&](const CaseExprAst& ce) -> ComputedCol {
+        struct CompiledBranch {
+            bool is_like{false};
+            opt::ColumnId like_col;
+            expr::CompiledLikePattern like_pat;
+            bool like_negated{false};
+            opt::ScalarExprPtr when_expr;
+            opt::ScalarExprPtr then_expr;
+        };
+        std::vector<CompiledBranch> branches;
+        std::set<opt::ColumnId> ref_set;
+
+        for (const auto& b : ce.branches) {
+            CompiledBranch cb;
+            if (const auto* lk = std::get_if<LikeExprAst>(&b.when_cond->node)) {
+                const auto* cr = std::get_if<ColumnRefAst>(&lk->expr->node);
+                if (!cr) throw std::runtime_error("LIKE requires column reference");
+                cb.is_like = true;
+                cb.like_col = ResolveColumn(*cr).opt_id;
+                cb.like_pat = expr::CompiledLikePattern::Compile(lk->pattern);
+                cb.like_negated = lk->negated;
+                ref_set.insert(cb.like_col);
+            } else {
+                cb.is_like = false;
+                cb.when_expr = BindExpr(b.when_cond);
+                cb.when_expr->CollectColumns(ref_set);
+            }
+            cb.then_expr = BindExpr(b.then_expr);
+            cb.then_expr->CollectColumns(ref_set);
+            branches.push_back(std::move(cb));
+        }
+
+        opt::ScalarExprPtr else_expr = BindExpr(ce.else_expr);
+        else_expr->CollectColumns(ref_set);
+
+        opt::ColumnId synth_id{next_synth_id_++};
+        ComputedCol cc;
+        cc.col_id = synth_id;
+        cc.referenced_cols.assign(ref_set.begin(), ref_set.end());
+        cc.custom_type = vector::DataType::kFloat64;
+        cc.custom_eval = [branches, else_expr](const std::vector<opt::ColumnId>& cols,
+                                               const std::vector<vector::DataType>& types,
+                                               const vector::DataChunk& in,
+                                               vector::ColumnVector& out_vec) {
+            const size_t n = in.Size();
+            out_vec.Reset();
+            double* dst = out_vec.MutableData<double>();
+
+            // Evaluate else_expr into else_vec
+            expr::ExprEvaluator else_eval(expr::CompiledExpr::Compile(else_expr, cols, types));
+            vector::ColumnVector else_vec(else_expr ? expr::CompiledExpr::Compile(else_expr, cols, types).ResultType()
+                                                    : vector::DataType::kFloat64,
+                                          in.Capacity());
+            else_eval.Evaluate(in, else_vec);
+            for (size_t r = 0; r < n; ++r) {
+                if (!else_vec.IsValid(r)) {
+                    out_vec.Validity().SetInvalid(r);
+                } else if (else_vec.Type() == vector::DataType::kInt64) {
+                    dst[r] = static_cast<double>(else_vec.Data<int64_t>()[r]);
+                } else {
+                    dst[r] = else_vec.Data<double>()[r];
+                }
+            }
+
+            // Apply branches in reverse order so first matching branch wins
+            std::vector<bool> matched_row(n, false);
+            for (const auto& br : branches) {
+                vector::SelectionVector sel(in.Capacity());
+                size_t mcnt = 0;
+                if (br.is_like) {
+                    size_t str_idx = 0;
+                    for (size_t i = 0; i < cols.size(); ++i) {
+                        if (cols[i] == br.like_col) {
+                            str_idx = i;
+                            break;
+                        }
+                    }
+                    mcnt = expr::FilterLikeColumn(in.Column(str_idx), n, br.like_pat,
+                                                  br.like_negated, sel);
+                } else {
+                    expr::ExprEvaluator weval(
+                        expr::CompiledExpr::Compile(br.when_expr, cols, types));
+                    mcnt = weval.EvaluateFilter(in, sel);
+                }
+
+                auto compiled_then = expr::CompiledExpr::Compile(br.then_expr, cols, types);
+                expr::ExprEvaluator teval(compiled_then);
+                vector::ColumnVector then_vec(compiled_then.ResultType(), in.Capacity());
+                teval.Evaluate(in, then_vec);
+
+                for (size_t k = 0; k < mcnt; ++k) {
+                    const uint16_t r = sel[k];
+                    if (matched_row[r]) continue;
+                    matched_row[r] = true;
+                    if (!then_vec.IsValid(r)) {
+                        out_vec.Validity().SetInvalid(r);
+                    } else {
+                        out_vec.Validity().SetValid(r, true);
+                        dst[r] = (then_vec.Type() == vector::DataType::kInt64)
+                                     ? static_cast<double>(then_vec.Data<int64_t>()[r])
+                                     : then_vec.Data<double>()[r];
+                    }
+                }
+            }
+        };
+        return cc;
+    };
 
     if (has_agg) {
         std::vector<opt::ColumnId> group_by_cols;
         std::unordered_map<std::string, opt::ColumnId> alias_to_col;
+        bool has_computed_group_by = false;
 
         for (const auto& gexpr : stmt.group_by) {
-            const auto* cr = std::get_if<ColumnRefAst>(&gexpr->node);
-            if (!cr) {
-                throw std::runtime_error("GROUP BY currently supports column references only");
+            if (const auto* cr = std::get_if<ColumnRefAst>(&gexpr->node)) {
+                const auto& b = ResolveColumn(*cr);
+                group_by_cols.push_back(b.opt_id);
+                alias_to_col[ToLowerAscii(cr->column)] = b.opt_id;
+            } else if (const auto* ex = std::get_if<ExtractExprAst>(&gexpr->node)) {
+                has_computed_group_by = true;
+                auto cc = bind_extract_pre_agg(*ex);
+                group_by_cols.push_back(cc.col_id);
+                out.pre_agg_exprs.push_back(std::move(cc));
+            } else {
+                throw std::runtime_error("GROUP BY supports column references or EXTRACT(...)");
             }
-            const auto& b = ResolveColumn(*cr);
-            group_by_cols.push_back(b.opt_id);
-            alias_to_col[ToLowerAscii(cr->column)] = b.opt_id;
         }
 
         std::vector<opt::AggExpr> agg_exprs;
-
-        auto bind_case_pre_agg = [&](const CaseExprAst& ce) -> ComputedCol {
-            const auto* like_ast = std::get_if<LikeExprAst>(&ce.when_cond->node);
-            if (!like_ast) {
-                throw std::runtime_error("CASE WHEN currently requires LIKE condition");
-            }
-            const auto* like_col_ast = std::get_if<ColumnRefAst>(&like_ast->expr->node);
-            if (!like_col_ast) {
-                throw std::runtime_error("LIKE requires column reference");
-            }
-            opt::ColumnId str_col = ResolveColumn(*like_col_ast).opt_id;
-            std::string pattern = like_ast->pattern;
-            bool negated = like_ast->negated;
-
-            opt::ScalarExprPtr then_expr = BindExpr(ce.then_expr);
-            opt::ScalarExprPtr else_expr = BindExpr(ce.else_expr);
-
-            std::set<opt::ColumnId> ref_set{str_col};
-            if (then_expr) then_expr->CollectColumns(ref_set);
-            if (else_expr) else_expr->CollectColumns(ref_set);
-
-            opt::ColumnId synth_id{next_synth_id_++};
-            ComputedCol cc;
-            cc.col_id = synth_id;
-            cc.referenced_cols.assign(ref_set.begin(), ref_set.end());
-            cc.custom_type = vector::DataType::kFloat64;
-            cc.custom_eval = [str_col, pattern, negated, then_expr, else_expr](
-                                 const std::vector<opt::ColumnId>& cols,
-                                 const std::vector<vector::DataType>& types,
-                                 const vector::DataChunk& in, vector::ColumnVector& out_vec) {
-                size_t str_idx = 0;
-                for (size_t i = 0; i < cols.size(); ++i) {
-                    if (cols[i] == str_col) {
-                        str_idx = i;
-                        break;
-                    }
-                }
-                expr::ExprEvaluator then_eval(expr::CompiledExpr::Compile(then_expr, cols, types));
-                expr::ExprEvaluator else_eval(expr::CompiledExpr::Compile(else_expr, cols, types));
-                vector::ColumnVector then_vec(vector::DataType::kFloat64, in.Capacity());
-                vector::ColumnVector else_vec(vector::DataType::kFloat64, in.Capacity());
-                then_eval.Evaluate(in, then_vec);
-                else_eval.Evaluate(in, else_vec);
-
-                out_vec.Reset();
-                double* dst = out_vec.MutableData<double>();
-                const auto* sdata = in.Column(str_idx).Data<vector::StringView>();
-                const size_t n = in.Size();
-                for (size_t r = 0; r < n; ++r) {
-                    bool m = in.Column(str_idx).IsValid(r) &&
-                             MatchLikePattern(sdata[r].ToStringView(), pattern);
-                    if (negated) m = !m;
-                    const auto& src = m ? then_vec : else_vec;
-                    if (!src.IsValid(r)) {
-                        out_vec.Validity().SetInvalid(r);
-                    } else if (src.Type() == vector::DataType::kInt64) {
-                        dst[r] = static_cast<double>(src.Data<int64_t>()[r]);
-                    } else {
-                        dst[r] = src.Data<double>()[r];
-                    }
-                }
-            };
-            return cc;
-        };
 
         std::function<opt::ScalarExprPtr(const ExprPtr&)> bind_post_agg =
             [&](const ExprPtr& e) -> opt::ScalarExprPtr {
@@ -597,6 +952,10 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
                         auto cc = bind_case_pre_agg(*ce);
                         input_col = cc.col_id;
                         out.pre_agg_exprs.push_back(std::move(cc));
+                    } else if (const auto* ex = std::get_if<ExtractExprAst>(&fn->args[0]->node)) {
+                        auto cc = bind_extract_pre_agg(*ex);
+                        input_col = cc.col_id;
+                        out.pre_agg_exprs.push_back(std::move(cc));
                     } else {
                         opt::ColumnId synth_in{next_synth_id_++};
                         out.pre_agg_exprs.push_back(
@@ -608,6 +967,22 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
                 opt::ColumnId out_col{next_synth_id_++};
                 agg_exprs.push_back(opt::AggExpr{ftype, input_col, out_col});
                 return opt::ScalarExpr::MakeCol(out_col);
+            }
+            if (const auto* ex = std::get_if<ExtractExprAst>(&e->node)) {
+                // Match against pre_agg EXTRACT if present in GROUP BY
+                for (const auto& pa : out.pre_agg_exprs) {
+                    if (pa.custom_type == vector::DataType::kInt64 && !pa.referenced_cols.empty()) {
+                        if (const auto* cr = std::get_if<ColumnRefAst>(&ex->child->node)) {
+                            if (pa.referenced_cols[0] == ResolveColumn(*cr).opt_id) {
+                                return opt::ScalarExpr::MakeCol(pa.col_id);
+                            }
+                        }
+                    }
+                }
+                auto cc = bind_extract_pre_agg(*ex);
+                opt::ColumnId cid = cc.col_id;
+                out.pre_agg_exprs.push_back(std::move(cc));
+                return opt::ScalarExpr::MakeCol(cid);
             }
             if (const auto* cr = std::get_if<ColumnRefAst>(&e->node)) {
                 auto it = alias_to_col.find(ToLowerAscii(cr->column));
@@ -660,17 +1035,32 @@ BoundQuery Binder::Bind(const SelectStatement& stmt) {
             out.having_pred = bind_post_agg(stmt.having);
         }
 
-        plan = builder.Aggregate(plan, group_by_cols, std::move(agg_exprs));
-
-        for (const auto& ob : stmt.order_by) {
-            auto ob_expr = bind_post_agg(ob.expr);
-            const auto* cr = std::get_if<opt::ColumnRefExpr>(&ob_expr->node);
-            if (!cr) {
-                throw std::runtime_error("ORDER BY requires a column or alias reference");
+        if (has_computed_group_by) {
+            exec::FallbackAggregate fa;
+            fa.group_by_cols = std::move(group_by_cols);
+            fa.agg_exprs = std::move(agg_exprs);
+            for (const auto& ob : stmt.order_by) {
+                auto ob_expr = bind_post_agg(ob.expr);
+                const auto* cr = std::get_if<opt::ColumnRefExpr>(&ob_expr->node);
+                if (!cr) {
+                    throw std::runtime_error("ORDER BY requires a column or alias reference");
+                }
+                fa.sort_keys.push_back(opt::SortKey{cr->column_id, ob.ascending});
             }
-            out.required_props.sort_order.push_back(opt::SortSpec{
-                cr->column_id,
-                ob.ascending ? opt::SortDirection::kAsc : opt::SortDirection::kDesc});
+            out.fallback_agg = std::move(fa);
+        } else {
+            plan = builder.Aggregate(plan, group_by_cols, std::move(agg_exprs));
+
+            for (const auto& ob : stmt.order_by) {
+                auto ob_expr = bind_post_agg(ob.expr);
+                const auto* cr = std::get_if<opt::ColumnRefExpr>(&ob_expr->node);
+                if (!cr) {
+                    throw std::runtime_error("ORDER BY requires a column or alias reference");
+                }
+                out.required_props.sort_order.push_back(opt::SortSpec{
+                    cr->column_id,
+                    ob.ascending ? opt::SortDirection::kAsc : opt::SortDirection::kDesc});
+            }
         }
     } else {
         std::vector<opt::ColumnId> needed_proj;

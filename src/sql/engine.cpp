@@ -20,6 +20,8 @@ exec::LoweringHooks BuildHooks(const BoundQuery& bound) {
         hooks.pre_agg_exprs.push_back(
             {pa.col_id, pa.expr, pa.custom_eval, pa.referenced_cols, pa.custom_type});
     }
+    hooks.post_join_filters = bound.post_join_filters;
+    hooks.fallback_agg = bound.fallback_agg;
     hooks.having_pred = bound.having_pred;
     hooks.post_project_exprs = bound.post_project_exprs;
     hooks.post_project_col_ids = bound.post_project_col_ids;

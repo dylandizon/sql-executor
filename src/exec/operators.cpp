@@ -372,6 +372,29 @@ void FilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output
     output.SetCardinality(matched);
 }
 
+CustomFilterOperator::CustomFilterOperator(FilterFn fn, std::vector<opt::ColumnId> schema_cols,
+                                           std::vector<vector::DataType> schema_types)
+    : fn_(std::move(fn)),
+      schema_cols_(std::move(schema_cols)),
+      schema_types_(std::move(schema_types)) {}
+
+std::unique_ptr<PushOperator> CustomFilterOperator::Clone() const {
+    return std::make_unique<CustomFilterOperator>(fn_, schema_cols_, schema_types_);
+}
+
+void CustomFilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {
+    input.Flatten();
+    const size_t matched = fn_(schema_cols_, schema_types_, input, sel_);
+    if (matched == 0) {
+        output.Reset();
+        return;
+    }
+    for (size_t c = 0; c < input.ColumnCount(); ++c) {
+        input.Column(c).CopyTo(output.Column(c), &sel_, matched);
+    }
+    output.SetCardinality(matched);
+}
+
 // ============================================================================
 // ProjectOperator
 // ============================================================================

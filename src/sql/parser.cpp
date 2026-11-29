@@ -126,15 +126,23 @@ SelectStatement Parser::ParseSelect() {
         stmt.limit = static_cast<size_t>(std::stoull(tok.text));
     }
 
-    Match(TokenType::kSemicolon);
-    if (!AtEnd()) {
-        throw std::runtime_error("Unexpected trailing token in SQL: " + Peek().text);
-    }
     return stmt;
 }
 
 TableRef Parser::ParseTableRef() {
     TableRef ref;
+    if (Match(TokenType::kLParen)) {
+        auto sub = std::make_shared<SelectStatement>(ParseSelect());
+        Expect(TokenType::kRParen, "expected ')' after derived table subquery");
+        ref.subquery = std::move(sub);
+        if (Match(TokenType::kAs)) {
+            ref.alias = Expect(TokenType::kIdentifier, "expected alias after AS").text;
+        } else if (Peek().type == TokenType::kIdentifier) {
+            ref.alias = tokens_[pos_++].text;
+        }
+        ref.name = ref.alias.value_or("__subquery");
+        return ref;
+    }
     ref.name = Expect(TokenType::kIdentifier, "expected table name").text;
     if (Match(TokenType::kAs)) {
         ref.alias = Expect(TokenType::kIdentifier, "expected table alias").text;
@@ -203,6 +211,11 @@ ExprPtr Parser::ParseComparison() {
 
     if (Match(TokenType::kIn)) {
         Expect(TokenType::kLParen, "expected '(' after IN");
+        if (Peek().type == TokenType::kSelect) {
+            auto sub = std::make_shared<SelectStatement>(ParseSelect());
+            Expect(TokenType::kRParen, "expected ')' after IN subquery");
+            return std::make_shared<Expr>(Expr{InSubqueryExprAst{left, std::move(sub), negated}});
+        }
         std::vector<ExprPtr> vals;
         do {
             vals.push_back(ParseExpr());
@@ -288,18 +301,40 @@ ExprPtr Parser::ParsePrimary() {
         return std::make_shared<Expr>(Expr{LiteralAst{false}});
     }
     if (Match(TokenType::kCase)) {
-        Expect(TokenType::kWhen, "expected WHEN after CASE");
-        auto when_cond = ParseExpr();
-        Expect(TokenType::kThen, "expected THEN after WHEN condition");
-        auto then_expr = ParseExpr();
-        ExprPtr else_expr;
+        CaseExprAst ce;
+        while (Match(TokenType::kWhen)) {
+            auto when_cond = ParseExpr();
+            Expect(TokenType::kThen, "expected THEN after WHEN condition");
+            auto then_expr = ParseExpr();
+            ce.branches.push_back({std::move(when_cond), std::move(then_expr)});
+        }
+        if (ce.branches.empty()) {
+            throw std::runtime_error("Expected at least one WHEN in CASE");
+        }
         if (Match(TokenType::kElse)) {
-            else_expr = ParseExpr();
+            ce.else_expr = ParseExpr();
         } else {
-            else_expr = std::make_shared<Expr>(Expr{LiteralAst{int64_t{0}}});
+            ce.else_expr = std::make_shared<Expr>(Expr{LiteralAst{int64_t{0}}});
         }
         Expect(TokenType::kEnd, "expected END after CASE");
-        return std::make_shared<Expr>(Expr{CaseExprAst{when_cond, then_expr, else_expr}});
+        return std::make_shared<Expr>(Expr{std::move(ce)});
+    }
+    if (Match(TokenType::kExtract)) {
+        Expect(TokenType::kLParen, "expected '(' after EXTRACT");
+        IntervalUnit unit = IntervalUnit::kYear;
+        if (Match(TokenType::kYear)) {
+            unit = IntervalUnit::kYear;
+        } else if (Match(TokenType::kMonth)) {
+            unit = IntervalUnit::kMonth;
+        } else if (Match(TokenType::kDay)) {
+            unit = IntervalUnit::kDay;
+        } else {
+            throw std::runtime_error("Expected YEAR, MONTH, or DAY in EXTRACT");
+        }
+        Expect(TokenType::kFrom, "expected FROM in EXTRACT");
+        auto child = ParseExpr();
+        Expect(TokenType::kRParen, "expected ')' after EXTRACT");
+        return std::make_shared<Expr>(Expr{ExtractExprAst{unit, std::move(child)}});
     }
     if (Match(TokenType::kDate)) {
         const auto& tok = Expect(TokenType::kStringLiteral, "expected date string after DATE");
@@ -348,7 +383,12 @@ ExprPtr Parser::ParsePrimary() {
 
 SelectStatement ParseSql(std::string_view sql) {
     Parser parser(Tokenize(sql));
-    return parser.ParseSelect();
+    auto stmt = parser.ParseSelect();
+    parser.Match(TokenType::kSemicolon);
+    if (!parser.AtEnd()) {
+        throw std::runtime_error("Unexpected trailing token in SQL: " + parser.Peek().text);
+    }
+    return stmt;
 }
 
 }  // namespace vec::sql
