@@ -13,6 +13,7 @@ add_executable(vec_tests
     test_cli_benchmark.cpp
     test_calibration.cpp
     test_cost_fitter.cpp
+    test_cost_loading.cpp
 )
 
 target_link_libraries(vec_tests

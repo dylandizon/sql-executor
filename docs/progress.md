@@ -183,3 +183,13 @@
 - Implemented `CostWeights`, `FitCostWeights`, `PredictSampleCost`, `SerializeCostWeightsJson`, and `DeserializeCostWeightsJson` (`include/vec/calib/cost_fitter.hpp`, `src/calib/cost_fitter.cpp`) using ordinary least-squares regression aligned with `libopt`'s 11 `CostModel` parameters.
 - Wired `.calibrate_fit [<file>]` into `CliRunner` (`src/cli/cli_runner.cpp`) to sweep, fit, and emit JSON `CostModel` configs.
 - Added unit tests in `tests/test_cost_fitter.cpp` (`CostFitterTest.SyntheticExactLinearRecovery`, `CostFitterTest.LiveCalibrationSweepAndJsonRoundTrip`, `CostFitterTest.CliCalibrateFitWritesJsonFile`), passing in `release` and `asan-ubsan`.
+
+---
+
+## Milestone 11.3: `libopt` Calibrated Weight Loading & CLI Integration
+**Status:** Complete
+
+### Completed
+- Implemented `EstimateLocalCostWithWeights` and `OptimizeWithWeights` (`include/vec/calib/calibrated_optimizer.hpp`, `src/calib/calibrated_optimizer.cpp`) to re-extract minimum-cost physical plans from `opt::Memo` under calibrated `CostWeights` (disabling premature default-cost pruning during exploration).
+- Added `SetCostWeights`, `ClearCostWeights`, `LoadCostConfig`, and `GetCostWeights` to `QueryEngine` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) and wired `.load_cost_config <file>` / `--cost-config <file>` into `CliRunner` and `vec-sql` (`src/cli/cli_runner.cpp`, `src/cli/main.cpp`).
+- Added integration tests in `tests/test_cost_loading.cpp` (`CostLoadingTest.CalibratedWeightsChangeOptimizerPlanCostAndChoice`, `CostLoadingTest.QueryEngineAndCliLoadCostConfigEndToEnd`), passing in `release` and `asan-ubsan`.

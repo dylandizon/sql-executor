@@ -50,6 +50,13 @@ int main(int argc, char** argv) {
                 std::cerr << "Error: " << ex.what() << "\n";
                 return 1;
             }
+        } else if (arg == "--cost-config" && i + 1 < argc) {
+            try {
+                runner.Engine().LoadCostConfig(argv[++i]);
+            } catch (const std::exception& ex) {
+                std::cerr << "Error: " << ex.what() << "\n";
+                return 1;
+            }
         } else if (arg == "-c" && i + 1 < argc) {
             try {
                 runner.HandleLine(argv[++i], std::cout);

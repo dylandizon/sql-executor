@@ -55,6 +55,7 @@ void CliRunner::PrintHelp(std::ostream& out) {
         << "  .benchmark tpch          Run supported TPC-H queries and print timing table\n"
         << "  .calibrate               Run isolated operator calibration microbenchmarks\n"
         << "  .calibrate_fit [<file>]  Run calibration, fit CostModel weights, emit JSON\n"
+        << "  .load_cost_config <file> Load calibrated CostModel JSON into QueryEngine\n"
         << "  .threads <N>             Set worker thread count (0 = hardware_concurrency)\n"
         << "  .tables                  List registered tables and row counts\n"
         << "  .help                    Show this help message\n"
@@ -138,6 +139,15 @@ bool CliRunner::HandleLine(const std::string& raw, std::ostream& out) {
         } else {
             out << json_str << "\n";
         }
+        return true;
+    }
+    if (line.rfind(".load_cost_config ", 0) == 0) {
+        auto [file_path, extra] = SplitFirstArgAndRest(std::string_view(line).substr(18));
+        if (file_path.empty() || !extra.empty()) {
+            throw std::runtime_error("Usage: .load_cost_config <file>");
+        }
+        engine_.LoadCostConfig(file_path);
+        out << "Loaded calibrated CostModel config from " << file_path << "\n";
         return true;
     }
     if (line.rfind(".dump_plan ", 0) == 0) {

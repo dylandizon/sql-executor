@@ -1,11 +1,14 @@
 #include "vec/sql/engine.hpp"
 
 #include <algorithm>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <variant>
 
 #include "opt/optimizer/optimizer.hpp"
+#include "vec/calib/calibrated_optimizer.hpp"
 #include "vec/exec/plan_lowering.hpp"
 #include "vec/exec/plan_serializer.hpp"
 #include "vec/sql/binder.hpp"
@@ -43,13 +46,23 @@ std::string FormatScalar(const vector::ScalarValue& v) {
 
 }  // namespace
 
+void QueryEngine::LoadCostConfig(const std::string& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        throw std::runtime_error("Failed to open cost config file: " + path);
+    }
+    std::ostringstream buf;
+    buf << ifs.rdbuf();
+    cost_weights_ = calib::DeserializeCostWeightsJson(buf.str());
+}
+
 SqlExecutionResult QueryEngine::ExecuteSql(std::string_view sql) const {
     auto stmt = ParseSql(sql);
     Binder binder(catalog_);
     auto bound = binder.Bind(stmt);
 
-    opt::Optimizer optimizer(catalog_.OptCatalog());
-    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    auto opt_res = calib::OptimizeWithWeights(catalog_.OptCatalog(), bound.logical_plan,
+                                              bound.required_props, cost_weights_);
 
     SqlExecutionResult res;
     res.column_names = std::move(bound.output_names);
@@ -65,8 +78,8 @@ std::string QueryEngine::ExplainSql(std::string_view sql) const {
     Binder binder(catalog_);
     auto bound = binder.Bind(stmt);
 
-    opt::Optimizer optimizer(catalog_.OptCatalog());
-    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    auto opt_res = calib::OptimizeWithWeights(catalog_.OptCatalog(), bound.logical_plan,
+                                              bound.required_props, cost_weights_);
     return exec::ExplainPlan(catalog_, bound.logical_plan, opt_res.best_plan);
 }
 
@@ -75,8 +88,8 @@ std::string QueryEngine::ExplainAnalyzeSql(std::string_view sql) const {
     Binder binder(catalog_);
     auto bound = binder.Bind(stmt);
 
-    opt::Optimizer optimizer(catalog_.OptCatalog());
-    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    auto opt_res = calib::OptimizeWithWeights(catalog_.OptCatalog(), bound.logical_plan,
+                                              bound.required_props, cost_weights_);
 
     exec::PlanProfile profile;
     auto qr = exec::ExecutePlan(catalog_, opt_res.best_plan, bound.limit, BuildHooks(bound),
@@ -90,8 +103,8 @@ std::string QueryEngine::DumpPlanJson(std::string_view sql) const {
     Binder binder(catalog_);
     auto bound = binder.Bind(stmt);
 
-    opt::Optimizer optimizer(catalog_.OptCatalog());
-    auto opt_res = optimizer.Optimize(bound.logical_plan, bound.required_props);
+    auto opt_res = calib::OptimizeWithWeights(catalog_.OptCatalog(), bound.logical_plan,
+                                              bound.required_props, cost_weights_);
     return exec::SerializePhysicalPlanJson(opt_res.best_plan, bound.output_names, bound.limit);
 }
 

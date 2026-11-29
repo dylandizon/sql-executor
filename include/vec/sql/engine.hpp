@@ -1,9 +1,11 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "vec/calib/cost_fitter.hpp"
 #include "vec/catalog/catalog.hpp"
 #include "vec/exec/pipeline.hpp"
 
@@ -23,6 +25,13 @@ public:
     void SetNumThreads(size_t num_threads) noexcept { num_threads_ = num_threads; }
     size_t NumThreads() const noexcept { return num_threads_; }
 
+    void SetCostWeights(calib::CostWeights weights) noexcept { cost_weights_ = weights; }
+    void ClearCostWeights() noexcept { cost_weights_.reset(); }
+    void LoadCostConfig(const std::string& path);
+    const std::optional<calib::CostWeights>& GetCostWeights() const noexcept {
+        return cost_weights_;
+    }
+
     SqlExecutionResult ExecuteSql(std::string_view sql) const;
     std::string ExplainSql(std::string_view sql) const;
     std::string ExplainAnalyzeSql(std::string_view sql) const;
@@ -35,6 +44,7 @@ public:
 private:
     const catalog::Catalog& catalog_;
     size_t num_threads_{1};
+    std::optional<calib::CostWeights> cost_weights_;
 };
 
 }  // namespace vec::sql
