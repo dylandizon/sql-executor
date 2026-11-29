@@ -750,6 +750,18 @@ SortSink::SortSink(std::vector<opt::ColumnId> input_cols, std::vector<vector::Da
     }
 }
 
+bool SortSink::CompareRows(const std::vector<vector::ScalarValue>& a,
+                           const std::vector<vector::ScalarValue>& b) const noexcept {
+    for (size_t k = 0; k < sort_col_indices_.size(); ++k) {
+        const size_t idx = sort_col_indices_[k];
+        const int cmp = CompareScalarValues(a[idx], b[idx]);
+        if (cmp != 0) {
+            return sort_ascending_[k] ? (cmp < 0) : (cmp > 0);
+        }
+    }
+    return false;
+}
+
 std::unique_ptr<SinkOperator> SortSink::CreateLocalSink() const {
     return std::make_unique<SortSink>(output_cols_, output_types_, sort_keys_);
 }
@@ -758,9 +770,15 @@ void SortSink::MergeLocalSink(SinkOperator& local) {
     auto& other = static_cast<SortSink&>(local);
     if (other.rows_.empty()) return;
     extra_arenas_.push_back(other.string_arena_);
+    const size_t mid = rows_.size();
     rows_.insert(rows_.end(), std::make_move_iterator(other.rows_.begin()),
                  std::make_move_iterator(other.rows_.end()));
     other.rows_.clear();
+    if (mid > 0) {
+        std::inplace_merge(rows_.begin(), rows_.begin() + static_cast<std::ptrdiff_t>(mid),
+                           rows_.end(),
+                           [this](const auto& a, const auto& b) { return CompareRows(a, b); });
+    }
 }
 
 void SortSink::Consume(vector::DataChunk& input) {
@@ -782,18 +800,11 @@ void SortSink::Consume(vector::DataChunk& input) {
 }
 
 void SortSink::Finalize() {
-    std::stable_sort(rows_.begin(), rows_.end(),
-                     [&](const std::vector<vector::ScalarValue>& a,
-                         const std::vector<vector::ScalarValue>& b) {
-                         for (size_t k = 0; k < sort_col_indices_.size(); ++k) {
-                             const size_t idx = sort_col_indices_[k];
-                             const int cmp = CompareScalarValues(a[idx], b[idx]);
-                             if (cmp != 0) {
-                                 return sort_ascending_[k] ? (cmp < 0) : (cmp > 0);
-                             }
-                         }
-                         return false;
-                     });
+    if (!std::is_sorted(rows_.begin(), rows_.end(),
+                        [this](const auto& a, const auto& b) { return CompareRows(a, b); })) {
+        std::stable_sort(rows_.begin(), rows_.end(),
+                         [this](const auto& a, const auto& b) { return CompareRows(a, b); });
+    }
 }
 
 std::unique_ptr<SourceOperator> SortSink::CreateSource() {

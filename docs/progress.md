@@ -99,5 +99,11 @@
 
 ### Completed
 - **8.1:** Implemented `ThreadPool` (`include/vec/exec/thread_pool.hpp`, `src/exec/thread_pool.cpp`), morsel-driven `SeqScanSource` (16,384-row atomic morsels across RowGroups), `Clone()` on `FilterOperator`/`ProjectOperator`, `CreateLocalSink()`/`MergeLocalSink()` on `SinkOperator`s, and parallel `PipelineExecutor::Execute(..., num_threads)` with `ThreadArena::Current().Reset()` cleanup per worker.
-- **8.2:** Implemented thread-local `HashAggregateSink` with parallel merge, parallel `HashJoinBuildSink` + lock-free parallel `HashJoinSource` probe (via `PipelineSourceAdapter::CreateWorkerSource`), parallel `SortSink` merge, `ResultCollectorSink` parallel merge, `QueryEngine::SetNumThreads`, and `.threads <N>` CLI command.
-- Added multi-thread (1, 2, 4, 8 threads) TSan-verified tests in `tests/test_parallel_exec.cpp`.
+- **8.2:** Implemented thread-local `HashAggregateSink` with parallel merge, parallel `HashJoinBuildSink` + lock-free parallel `HashJoinSource` probe (via `PipelineSourceAdapter::CreateWorkerSource`), parallel `SortSink` (local sort + `std::inplace_merge`), `ResultCollectorSink` parallel merge, `QueryEngine::SetNumThreads`, and `.threads <N>` CLI command.
+- Added multi-thread (1, 2, 4, 8 threads) TSan-verified tests covering Q1, Q3, Q5, Q6, Q10, Q14, and 2-way joins in `tests/test_parallel_exec.cpp`.
+- Added `bench/bench_parallel.cpp` (`BM_ParallelQ6`, `BM_ParallelQ1` on 2M `lineitem` rows).
+
+### Multi-Core Scaling Notes (Release `-O3 -march=native`, 2M rows, 4C/8T CPU)
+- `BM_ParallelQ1`: 1T `247.7 ms` -> 2T `133.9 ms` (**1.85x**), 4T `124.7 ms` (**1.99x**), 8T `126.3 ms`.
+- `BM_ParallelQ6`: 1T `126.8 ms` -> 2T `123.7 ms`, 4T `122.7 ms`, 8T `131.9 ms`.
+- **Shortfall Analysis (<4x at 8T):** The host CPU has 4 physical cores (8 SMT threads) sharing L3/memory bandwidth; additionally, per-row `std::vector<ScalarValue>` allocation in `HashAggregateSink::Consume` and eager `CopyTo` in `FilterOperator::Execute` create allocator/bandwidth contention at >2 threads. These hot paths are targeted for optimization in Milestone 12.

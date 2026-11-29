@@ -264,6 +264,9 @@ public:
     void MergeLocalSink(SinkOperator& local) override;
 
 private:
+    bool CompareRows(const std::vector<vector::ScalarValue>& a,
+                     const std::vector<vector::ScalarValue>& b) const noexcept;
+
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;
     std::vector<opt::SortKey> sort_keys_;

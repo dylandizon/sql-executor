@@ -153,6 +153,7 @@ void RunSinglePipeline(const std::shared_ptr<Pipeline>& pipe, ResultCollectorSin
             auto* local_col = dynamic_cast<ResultCollectorSink*>(local_sinks[tid].get());
             RunWorkerLoop(*worker_sources[tid], worker_ops[tid], *local_sinks[tid],
                           collector ? local_col : nullptr);
+            local_sinks[tid]->Finalize();
             vector::ThreadArena::Current().Reset();
         });
 

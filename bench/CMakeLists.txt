@@ -1,6 +1,7 @@
 add_executable(vec_benchmarks
     bench_smoke.cpp
     bench_simd.cpp
+    bench_parallel.cpp
 )
 
 target_link_libraries(vec_benchmarks
