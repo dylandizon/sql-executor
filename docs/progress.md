@@ -163,3 +163,13 @@
 - Added Google Benchmark suite in `bench/bench_operators.cpp` (`bench/CMakeLists.txt`) covering `BM_Filter` (10%/50%/90% selectivity), `BM_HashJoin` (1/4 threads), `BM_HashAggregate` (1/4 threads), and `BM_TpchQuery` across all 10 supported TPC-H queries (`Q1`–`Q19`).
 - Added `scripts/perf_tpch.sh` to run `perf stat` (`cycles`, `instructions`, `L1-dcache-loads`, `L1-dcache-load-misses`, `LLC-loads`, `LLC-load-misses`, `branches`, `branch-misses`) on Linux and skip gracefully when `perf` or hardware counters are unavailable.
 - Verified `vec_benchmarks` execution in `release` mode and confirmed `51/51` CTest tests pass across `asan-ubsan`, `tsan`, and `release`.
+
+---
+
+## Milestone 11.1: Isolated Operator Microbenchmark Suite (`calibrate` Harness)
+**Status:** Complete
+
+### Completed
+- Implemented `RunCalibrationSweep` and `FormatCalibrationTable` (`include/vec/calib/calibrator.hpp`, `src/calib/calibrator.cpp`) sweeping all 9 costed physical operators (`SeqScan`, `IndexScan`, `Filter`, `HashJoin`, `SortMergeJoin`, `NestedLoopJoin`, `Sort`, `HashAggregate`, `StreamAggregate`) across varying cardinalities and selectivities using `PlanProfile` / `OperatorMetrics` telemetry.
+- Wired `--calibrate` and `.calibrate` into `vec-sql` (`src/cli/main.cpp`, `src/cli/cli_runner.cpp`).
+- Added unit tests in `tests/test_calibration.cpp` (`CalibrationTest.All9OperatorsSweepProducesStructuredSamples` and `CalibrationTest.CliDotCalibrateCommand`), passing in `release` and `asan-ubsan`.

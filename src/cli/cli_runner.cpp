@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "vec/calib/calibrator.hpp"
 #include "vec/sql/tpch_benchmark.hpp"
 #include "vec/storage/loader.hpp"
 
@@ -51,6 +52,7 @@ void CliRunner::PrintHelp(std::ostream& out) {
         << "  .dump_plan <file> <sql>  Optimize SQL and write physical plan JSON to file\n"
         << "  .replay_plan <file>      Load physical plan JSON from file and execute it\n"
         << "  .benchmark tpch          Run supported TPC-H queries and print timing table\n"
+        << "  .calibrate               Run isolated operator calibration microbenchmarks\n"
         << "  .threads <N>             Set worker thread count (0 = hardware_concurrency)\n"
         << "  .tables                  List registered tables and row counts\n"
         << "  .help                    Show this help message\n"
@@ -110,6 +112,11 @@ bool CliRunner::HandleLine(const std::string& raw, std::ostream& out) {
     }
     if (line.rfind(".benchmark", 0) == 0) {
         throw std::runtime_error("Usage: .benchmark tpch");
+    }
+    if (line == ".calibrate") {
+        auto samples = calib::RunCalibrationSweep();
+        out << calib::FormatCalibrationTable(samples);
+        return true;
     }
     if (line.rfind(".dump_plan ", 0) == 0) {
         auto [file_path, sql] = SplitFirstArgAndRest(std::string_view(line).substr(11));

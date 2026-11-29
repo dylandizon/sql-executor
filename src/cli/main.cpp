@@ -4,6 +4,7 @@
 #include "opt/catalog/catalog.hpp"
 #include "opt/ir/plan_builder.hpp"
 #include "opt/optimizer/optimizer.hpp"
+#include "vec/calib/calibrator.hpp"
 #include "vec/catalog/catalog.hpp"
 #include "vec/catalog/catalog_bridge.hpp"
 #include "vec/cli/cli_runner.hpp"
@@ -27,6 +28,12 @@ int main(int argc, char** argv) {
         opt::Optimizer optimizer(catalog);
         auto result = optimizer.Optimize(proj);
         std::cout << vec::catalog::FormatPhysicalPlan(result.best_plan, &catalog);
+        return 0;
+    }
+
+    if (argc > 1 && std::string(argv[1]) == "--calibrate") {
+        auto samples = vec::calib::RunCalibrationSweep();
+        std::cout << vec::calib::FormatCalibrationTable(samples);
         return 0;
     }
 

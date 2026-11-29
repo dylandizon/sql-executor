@@ -68,6 +68,7 @@ add_library(libvec
     src/sql/engine.cpp
     src/sql/tpch_benchmark.cpp
     src/cli/cli_runner.cpp
+    src/calib/calibrator.cpp
 )
 
 if(VEC_SQL_DECIMAL_AS_INT64)

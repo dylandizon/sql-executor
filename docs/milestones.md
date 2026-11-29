@@ -122,23 +122,43 @@ Split into four sub-milestones (M10.1–M10.4):
 - **Exit gate:** Benchmark suite compiles and runs cleanly; all presets (`asan-ubsan`, `tsan`, `release`) pass.
 
 ## M11: Cost Calibration Harness
-**Scope**
-- `calibrate` CLI mode: isolated microbenchmarks for SeqScan, IndexScan, Filter, HashJoin, SortMergeJoin, NestedLoopJoin, Sort, HashAggregate and StreamAggregate, across varying cardinalities and selectivities.
-- Regression fitting of per-tuple CPU, memory and IO weights, emitted as a `libopt` `CostModel` config.
-- A mechanism to load the calibrated weights into `libopt`.
-- A report on how well the optimizer's cost rankings match measured latency.
+Split into four sub-milestones (M11.1–M11.4):
 
-**Exit gate:** Calibrated weights are generated and loaded. Cost-ranking correlation versus measured latency improves over the defaults, with the numbers recorded.
+### M11.1: Isolated Operator Microbenchmark Suite (`calibrate` Harness)
+- `calibrate` CLI mode (`--calibrate` / `.calibrate`): isolated microbenchmarks for `SeqScan`, `IndexScan`, `Filter`, `HashJoin`, `SortMergeJoin`, `NestedLoopJoin`, `Sort`, `HashAggregate`, and `StreamAggregate` across varying cardinalities and selectivities.
+- **Exit gate:** `calibrate` mode executes all 9 operator sweeps and emits structured `(operator, rows, selectivity, wall_time_ns)` measurements; unit tests pass.
+
+### M11.2: Regression Fitting & `CostModel` Config Emission
+- Regression fitting of per-tuple CPU, memory, and I/O weights from calibration measurements, emitted as a JSON `libopt` `CostModel` config.
+- **Exit gate:** Regression fitter produces valid `CostModel` weights from calibration data; unit tests verify fit accuracy and JSON output.
+
+### M11.3: `libopt` Calibrated Weight Loading & CLI Integration
+- Mechanism to load calibrated `CostModel` weights into `libopt` / `QueryEngine` (via `--cost-config <file>` / `.load_cost_config <file>`).
+- **Exit gate:** `QueryEngine` and `vec-sql` load calibrated weights into `libopt` and apply them during optimization; integration tests pass.
+
+### M11.4: Cost-Ranking Correlation Report & Verification
+- Correlation evaluator comparing default vs. calibrated `libopt` cost rankings against measured latency, with results recorded.
+- **Exit gate:** Calibrated weights are generated and loaded; cost-ranking correlation versus measured latency improves over the defaults, with numbers recorded; all presets (`asan-ubsan`, `tsan`, `release`) pass.
 
 ## M12: Performance Tuning & Final Report
-**Scope**
-- Profile and optimize hot paths: probe prefetching, branchless compaction, late materialization, and tuning of `VECTOR_SIZE` and row-group size.
-- Target SF=1 single-core times: Q6 under 25 ms, Q1 under 80 ms, Q3 and Q5 under 150 ms.
-- Run SF=10 with multi-core scaling.
-- Publish `docs/benchmark_report.md` covering scalar vs. SIMD, 1 vs. N cores, and uncalibrated vs. calibrated plans.
-- Final pass: ASan, UBSan and TSan across the whole suite, and a README with build and run instructions.
+Split into four sub-milestones (M12.1–M12.4):
 
-**Exit gate:** The performance targets are met, or each miss is documented with profiling evidence. All sanitizers are clean. The report is complete.
+### M12.1: Hot-Path Kernel Optimization (Prefetching & Branchless Compaction)
+- Profile and optimize hot execution paths: hash-probe software prefetching and branchless selection compaction.
+- **Exit gate:** Hot-path optimizations pass correctness tests with measured microbenchmark improvements.
+
+### M12.2: Late Materialization & Block-Size (`VECTOR_SIZE` / Row-Group) Tuning
+- Implement late materialization and tune `VECTOR_SIZE` and row-group size for cache efficiency.
+- **Exit gate:** Late materialization tests pass; tuned block-size parameters and before/after measurements are recorded.
+
+### M12.3: TPC-H SF=1 Single-Core Targets & SF=10 Multi-Core Scaling
+- Measure SF=1 single-core targets (Q6 < 25 ms, Q1 < 80 ms, Q3 and Q5 < 150 ms) and SF=10 multi-core scaling (1 vs. N cores).
+- **Exit gate:** SF=1 targets are met (or each miss is documented with profiling evidence) and SF=10 scaling numbers are recorded.
+
+### M12.4: Final Benchmark Report, `README.md` & Full Sanitizer Sign-Off
+- Publish `docs/benchmark_report.md` covering scalar vs. SIMD, 1 vs. N cores, and uncalibrated vs. calibrated plans.
+- Write `README.md` with build and run instructions, and run a final pass across ASan, UBSan, TSan, and Release.
+- **Exit gate:** Report and README are complete; all presets (`asan-ubsan`, `tsan`, `release`) pass cleanly.
 
 ---
 
