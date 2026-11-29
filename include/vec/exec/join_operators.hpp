@@ -29,6 +29,8 @@ public:
         return output_types_;
     }
     bool NextChunk(vector::DataChunk& out) override;
+    bool SupportsParallel() const noexcept override;
+    std::unique_ptr<SourceOperator> CreateWorkerSource() override;
 
 private:
     std::unique_ptr<SourceOperator> source_;
@@ -96,6 +98,10 @@ public:
     void Consume(vector::DataChunk& input) override;
     void Finalize() override;
 
+    bool SupportsParallel() const noexcept override { return true; }
+    std::unique_ptr<SinkOperator> CreateLocalSink() const override;
+    void MergeLocalSink(SinkOperator& local) override;
+
     const std::vector<opt::ColumnId>& Columns() const noexcept { return cols_; }
     const std::vector<vector::DataType>& Types() const noexcept { return types_; }
     const std::vector<std::vector<vector::ScalarValue>>& Rows() const noexcept { return rows_; }
@@ -119,6 +125,7 @@ private:
     std::vector<size_t> next_;  // intrusive linked list per build row
     unsigned shift_{56};
     std::shared_ptr<std::pmr::monotonic_buffer_resource> string_arena_;
+    std::vector<std::shared_ptr<std::pmr::monotonic_buffer_resource>> extra_arenas_;
 };
 
 /// Probe-side SourceOperator for HashJoin (INNER / LEFT) supporting equi-keys + residual filter.
@@ -136,12 +143,15 @@ public:
         return output_types_;
     }
     bool NextChunk(vector::DataChunk& out) override;
+    bool SupportsParallel() const noexcept override { return probe_source_->SupportsParallel(); }
+    std::unique_ptr<SourceOperator> CreateWorkerSource() override;
 
 private:
     std::unique_ptr<SourceOperator> probe_source_;
     std::shared_ptr<HashJoinBuildSink> build_sink_;
     opt::JoinType join_type_;
     std::vector<size_t> probe_key_indices_;
+    opt::ScalarExprPtr residual_condition_;
 
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;

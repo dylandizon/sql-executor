@@ -165,6 +165,28 @@ PipelineSourceAdapter::PipelineSourceAdapter(std::unique_ptr<SourceOperator> sou
     }
 }
 
+bool PipelineSourceAdapter::SupportsParallel() const noexcept {
+    if (!source_ || !source_->SupportsParallel()) {
+        return false;
+    }
+    for (const auto& op : operators_) {
+        if (!op->Clone()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::unique_ptr<SourceOperator> PipelineSourceAdapter::CreateWorkerSource() {
+    std::vector<std::unique_ptr<PushOperator>> cloned_ops;
+    cloned_ops.reserve(operators_.size());
+    for (const auto& op : operators_) {
+        cloned_ops.push_back(op->Clone());
+    }
+    return std::make_unique<PipelineSourceAdapter>(source_->CreateWorkerSource(),
+                                                   std::move(cloned_ops));
+}
+
 bool PipelineSourceAdapter::NextChunk(vector::DataChunk& out) {
     while (source_->NextChunk(src_chunk_)) {
         if (src_chunk_.Empty()) continue;
@@ -352,6 +374,21 @@ void HashJoinBuildSink::Consume(vector::DataChunk& input) {
     }
 }
 
+std::unique_ptr<SinkOperator> HashJoinBuildSink::CreateLocalSink() const {
+    return std::make_unique<HashJoinBuildSink>(cols_, types_, key_indices_);
+}
+
+void HashJoinBuildSink::MergeLocalSink(SinkOperator& local) {
+    auto& other = static_cast<HashJoinBuildSink&>(local);
+    if (other.rows_.empty()) return;
+    extra_arenas_.push_back(other.string_arena_);
+    rows_.insert(rows_.end(), std::make_move_iterator(other.rows_.begin()),
+                 std::make_move_iterator(other.rows_.end()));
+    row_hashes_.insert(row_hashes_.end(), other.row_hashes_.begin(), other.row_hashes_.end());
+    other.rows_.clear();
+    other.row_hashes_.clear();
+}
+
 void HashJoinBuildSink::Finalize() {
     const size_t n = rows_.size();
     size_t cap = std::bit_ceil(std::max<size_t>(16, n * 2));
@@ -413,7 +450,7 @@ HashJoinSource::HashJoinSource(std::unique_ptr<SourceOperator> probe_source,
     : probe_source_(std::move(probe_source)),
       build_sink_(std::move(build_sink)),
       join_type_(join_type),
-      probe_key_indices_(std::move(probe_key_indices)) {
+      probe_key_indices_(std::move(probe_key_indices)), residual_condition_(residual_condition) {
     output_cols_ = probe_source_->OutputColumns();
     output_types_ = probe_source_->OutputTypes();
     const auto& bcols = build_sink_->Columns();
@@ -422,10 +459,15 @@ HashJoinSource::HashJoinSource(std::unique_ptr<SourceOperator> probe_source,
     output_types_.insert(output_types_.end(), btypes.begin(), btypes.end());
 
     probe_chunk_.Initialize(probe_source_->OutputTypes());
-    if (residual_condition) {
+    if (residual_condition_) {
         residual_eval_ = std::make_unique<expr::ExprEvaluator>(
-            expr::CompiledExpr::Compile(residual_condition, output_cols_, output_types_));
+            expr::CompiledExpr::Compile(residual_condition_, output_cols_, output_types_));
     }
+}
+
+std::unique_ptr<SourceOperator> HashJoinSource::CreateWorkerSource() {
+    return std::make_unique<HashJoinSource>(probe_source_->CreateWorkerSource(), build_sink_,
+                                            join_type_, probe_key_indices_, residual_condition_);
 }
 
 bool HashJoinSource::NextChunk(vector::DataChunk& out) {

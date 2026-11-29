@@ -91,3 +91,13 @@
 - Completed `std::visit` lowering for all 10 `opt::PhysicalOp` variants in `src/exec/plan_lowering.cpp`.
 - Extended SQL Lexer/Parser/Binder (`ast.hpp`, `lexer.*`, `parser.cpp`, `binder.*`) with multi-table `JOIN ... ON`, comma-joins, `CASE WHEN`, and `LIKE`.
 - Added forced-plan equivalence tests (`HashJoin` vs `SortMergeJoin` vs `NestedLoopJoin`, `SeqScan` vs `IndexScan`) and **TPC-H Q3, Q5, Q10, Q14** end-to-end tests in `tests/test_joins_tpch.cpp`.
+
+---
+
+## Milestone 8 (8.1 & 8.2): Morsel-Driven Parallelism
+**Status:** Complete
+
+### Completed
+- **8.1:** Implemented `ThreadPool` (`include/vec/exec/thread_pool.hpp`, `src/exec/thread_pool.cpp`), morsel-driven `SeqScanSource` (16,384-row atomic morsels across RowGroups), `Clone()` on `FilterOperator`/`ProjectOperator`, `CreateLocalSink()`/`MergeLocalSink()` on `SinkOperator`s, and parallel `PipelineExecutor::Execute(..., num_threads)` with `ThreadArena::Current().Reset()` cleanup per worker.
+- **8.2:** Implemented thread-local `HashAggregateSink` with parallel merge, parallel `HashJoinBuildSink` + lock-free parallel `HashJoinSource` probe (via `PipelineSourceAdapter::CreateWorkerSource`), parallel `SortSink` merge, `ResultCollectorSink` parallel merge, `QueryEngine::SetNumThreads`, and `.threads <N>` CLI command.
+- Added multi-thread (1, 2, 4, 8 threads) TSan-verified tests in `tests/test_parallel_exec.cpp`.

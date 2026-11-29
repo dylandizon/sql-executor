@@ -24,6 +24,7 @@ void PrintHelp() {
               << "  .load <dir>      Load TPC-H .tbl files from directory\n"
               << "  .analyze         Compute statistics and sync optimizer catalog\n"
               << "  .explain <sql>   Print logical and physical plans\n"
+              << "  .threads <N>     Set worker thread count (0 = hardware_concurrency)\n"
               << "  .tables          List registered tables and row counts\n"
               << "  .help            Show this help message\n"
               << "  .quit / .exit    Exit CLI\n"
@@ -79,6 +80,12 @@ int main(int argc, char** argv) {
         if (line == ".analyze") {
             catalog.AnalyzeAll();
             std::cout << "Analyzed " << catalog.TableCount() << " table(s).\n";
+            return true;
+        }
+        if (line.rfind(".threads ", 0) == 0) {
+            size_t n = static_cast<size_t>(std::stoull(Trim(line.substr(9))));
+            engine.SetNumThreads(n);
+            std::cout << "Thread count set to " << engine.NumThreads() << ".\n";
             return true;
         }
         if (line == ".tables") {

@@ -17,7 +17,11 @@ struct SqlExecutionResult {
 
 class QueryEngine {
 public:
-    explicit QueryEngine(const catalog::Catalog& catalog) : catalog_(catalog) {}
+    explicit QueryEngine(const catalog::Catalog& catalog, size_t num_threads = 1)
+        : catalog_(catalog), num_threads_(num_threads) {}
+
+    void SetNumThreads(size_t num_threads) noexcept { num_threads_ = num_threads; }
+    size_t NumThreads() const noexcept { return num_threads_; }
 
     SqlExecutionResult ExecuteSql(std::string_view sql) const;
     std::string ExplainSql(std::string_view sql) const;
@@ -27,6 +31,7 @@ public:
 
 private:
     const catalog::Catalog& catalog_;
+    size_t num_threads_{1};
 };
 
 }  // namespace vec::sql

@@ -4,6 +4,9 @@
 #include <cassert>
 #include <stdexcept>
 
+#include "vec/exec/thread_pool.hpp"
+#include "vec/vector/memory.hpp"
+
 namespace vec::exec {
 
 vector::ScalarValue QueryResult::GetValue(size_t row, size_t col) const {
@@ -41,7 +44,6 @@ void ResultCollectorSink::Consume(vector::DataChunk& input) {
     out->Initialize(result_.column_types, std::max(rows_to_take, vector::kVectorSize));
 
     if (rows_to_take < input.Size()) {
-        // Slice or copy only the first rows_to_take rows
         vector::SelectionVector sel;
         if (input.HasSelection()) {
             for (size_t i = 0; i < rows_to_take; ++i) {
@@ -63,51 +65,120 @@ void ResultCollectorSink::Consume(vector::DataChunk& input) {
     result_.chunks.push_back(std::move(out));
 }
 
+std::unique_ptr<SinkOperator> ResultCollectorSink::CreateLocalSink() const {
+    return std::make_unique<ResultCollectorSink>(result_.column_ids, result_.column_types, limit_);
+}
+
+void ResultCollectorSink::MergeLocalSink(SinkOperator& local) {
+    auto& other = static_cast<ResultCollectorSink&>(local);
+    for (auto& chunk : other.result_.chunks) {
+        if (LimitReached()) {
+            break;
+        }
+        Consume(*chunk);
+    }
+}
+
 namespace {
 
-void RunSinglePipeline(const std::shared_ptr<Pipeline>& pipe, ResultCollectorSink* collector) {
-    for (const auto& dep : pipe->dependencies) {
-        RunSinglePipeline(dep, nullptr);
-    }
-
+void RunWorkerLoop(SourceOperator& src, std::vector<std::unique_ptr<PushOperator>>& ops,
+                   SinkOperator& sink, ResultCollectorSink* collector) {
     vector::DataChunk chunk;
-    chunk.Initialize(pipe->source->OutputTypes());
+    chunk.Initialize(src.OutputTypes());
 
-    std::vector<vector::DataChunk> stage_chunks(pipe->operators.size());
-    for (size_t i = 0; i < pipe->operators.size(); ++i) {
-        stage_chunks[i].Initialize(pipe->operators[i]->OutputTypes());
+    std::vector<vector::DataChunk> stage_chunks(ops.size());
+    for (size_t i = 0; i < ops.size(); ++i) {
+        stage_chunks[i].Initialize(ops[i]->OutputTypes());
     }
 
-    while (pipe->source->NextChunk(chunk)) {
+    while (src.NextChunk(chunk)) {
         if (chunk.Empty()) {
             continue;
         }
         vector::DataChunk* cur = &chunk;
-        for (size_t i = 0; i < pipe->operators.size(); ++i) {
+        for (size_t i = 0; i < ops.size(); ++i) {
             stage_chunks[i].Reset();
-            pipe->operators[i]->Execute(*cur, stage_chunks[i]);
+            ops[i]->Execute(*cur, stage_chunks[i]);
             cur = &stage_chunks[i];
             if (cur->Empty()) {
                 break;
             }
         }
         if (!cur->Empty()) {
-            pipe->sink->Consume(*cur);
+            sink.Consume(*cur);
             if (collector != nullptr && collector->LimitReached()) {
                 break;
             }
         }
         chunk.Reset();
     }
+}
 
+bool CanRunParallel(const Pipeline& pipe, size_t num_threads) {
+    if (num_threads <= 1 || !pipe.source || !pipe.sink) {
+        return false;
+    }
+    if (!pipe.source->SupportsParallel() || !pipe.sink->SupportsParallel()) {
+        return false;
+    }
+    for (const auto& op : pipe.operators) {
+        if (!op->Clone()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void RunSinglePipeline(const std::shared_ptr<Pipeline>& pipe, ResultCollectorSink* collector,
+                       ThreadPool* pool, size_t num_threads) {
+    for (const auto& dep : pipe->dependencies) {
+        RunSinglePipeline(dep, nullptr, pool, num_threads);
+    }
+
+    if (pool != nullptr && CanRunParallel(*pipe, num_threads)) {
+        std::vector<std::unique_ptr<SourceOperator>> worker_sources(num_threads);
+        std::vector<std::vector<std::unique_ptr<PushOperator>>> worker_ops(num_threads);
+        std::vector<std::unique_ptr<SinkOperator>> local_sinks(num_threads);
+
+        for (size_t t = 0; t < num_threads; ++t) {
+            worker_sources[t] = pipe->source->CreateWorkerSource();
+            worker_ops[t].reserve(pipe->operators.size());
+            for (const auto& op : pipe->operators) {
+                worker_ops[t].push_back(op->Clone());
+            }
+            local_sinks[t] = pipe->sink->CreateLocalSink();
+        }
+
+        pool->ParallelRun(num_threads, [&](size_t tid) {
+            auto* local_col = dynamic_cast<ResultCollectorSink*>(local_sinks[tid].get());
+            RunWorkerLoop(*worker_sources[tid], worker_ops[tid], *local_sinks[tid],
+                          collector ? local_col : nullptr);
+            vector::ThreadArena::Current().Reset();
+        });
+
+        for (size_t t = 0; t < num_threads; ++t) {
+            pipe->sink->MergeLocalSink(*local_sinks[t]);
+        }
+        pipe->sink->Finalize();
+        return;
+    }
+
+    RunWorkerLoop(*pipe->source, pipe->operators, *pipe->sink, collector);
     pipe->sink->Finalize();
 }
 
 }  // namespace
 
 void PipelineExecutor::Execute(const std::shared_ptr<Pipeline>& root_pipeline,
-                               ResultCollectorSink* collector) {
-    RunSinglePipeline(root_pipeline, collector);
+                               ResultCollectorSink* collector, size_t num_threads) {
+    if (num_threads == 0) {
+        num_threads = std::max<size_t>(1, std::thread::hardware_concurrency());
+    }
+    std::unique_ptr<ThreadPool> pool;
+    if (num_threads > 1) {
+        pool = std::make_unique<ThreadPool>(num_threads);
+    }
+    RunSinglePipeline(root_pipeline, collector, pool.get(), num_threads);
 }
 
 }  // namespace vec::exec

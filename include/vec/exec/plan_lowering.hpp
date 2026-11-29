@@ -50,7 +50,8 @@ private:
 QueryResult ExecutePlan(const catalog::Catalog& catalog,
                         const opt::PhysicalPlanNodePtr& physical_plan,
                         std::optional<size_t> limit = std::nullopt,
-                        const LoweringHooks& hooks = {});
+                        const LoweringHooks& hooks = {},
+                        size_t num_threads = 1);
 
 /// Formats a logical plan tree and an optimized physical plan tree (with estimated rows & cost).
 std::string ExplainPlan(const catalog::Catalog& catalog,

@@ -6,6 +6,7 @@ add_executable(vec_tests
     test_pipeline_exec.cpp
     test_sql_frontend.cpp
     test_joins_tpch.cpp
+    test_parallel_exec.cpp
 )
 
 target_link_libraries(vec_tests

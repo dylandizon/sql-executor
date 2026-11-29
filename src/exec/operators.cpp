@@ -182,11 +182,13 @@ class MaterializedRowsSource final : public SourceOperator {
 public:
     MaterializedRowsSource(std::vector<opt::ColumnId> cols, std::vector<vector::DataType> types,
                            std::vector<std::vector<vector::ScalarValue>> rows,
-                           std::shared_ptr<std::pmr::monotonic_buffer_resource> arena)
+                           std::shared_ptr<std::pmr::monotonic_buffer_resource> arena,
+                           std::vector<std::shared_ptr<std::pmr::monotonic_buffer_resource>> extra = {})
         : cols_(std::move(cols)),
           types_(std::move(types)),
           rows_(std::move(rows)),
-          arena_(std::move(arena)) {}
+          arena_(std::move(arena)),
+          extra_arenas_(std::move(extra)) {}
 
     const std::vector<opt::ColumnId>& OutputColumns() const noexcept override { return cols_; }
     const std::vector<vector::DataType>& OutputTypes() const noexcept override { return types_; }
@@ -212,6 +214,7 @@ private:
     std::vector<vector::DataType> types_;
     std::vector<std::vector<vector::ScalarValue>> rows_;
     std::shared_ptr<std::pmr::monotonic_buffer_resource> arena_;
+    std::vector<std::shared_ptr<std::pmr::monotonic_buffer_resource>> extra_arenas_;
     size_t cursor_{0};
 };
 
@@ -224,15 +227,24 @@ private:
 SeqScanSource::SeqScanSource(std::shared_ptr<storage::Table> table,
                              std::vector<size_t> col_indices,
                              std::vector<opt::ColumnId> output_cols,
-                             std::vector<ZoneMapPredicate> zone_predicates)
+                             std::vector<ZoneMapPredicate> zone_predicates,
+                             std::shared_ptr<MorselState> shared_state)
     : table_(std::move(table)),
       col_indices_(std::move(col_indices)),
       output_cols_(std::move(output_cols)),
-      zone_predicates_(std::move(zone_predicates)) {
+      zone_predicates_(std::move(zone_predicates)),
+      morsel_state_(shared_state ? std::move(shared_state) : std::make_shared<MorselState>()) {
     output_types_.reserve(col_indices_.size());
     for (size_t idx : col_indices_) {
         output_types_.push_back(table_->Schema().columns.at(idx).PhysicalType());
     }
+    morsels_per_rg_ = (storage::kRowGroupSize + kMorselRows - 1) / kMorselRows;
+    total_morsels_ = table_->RowGroupCount() * morsels_per_rg_;
+}
+
+std::unique_ptr<SourceOperator> SeqScanSource::CreateWorkerSource() {
+    return std::make_unique<SeqScanSource>(table_, col_indices_, output_cols_, zone_predicates_,
+                                           morsel_state_);
 }
 
 bool SeqScanSource::CanPruneRowGroup(const storage::RowGroup& rg) const noexcept {
@@ -290,25 +302,45 @@ bool SeqScanSource::CanPruneRowGroup(const storage::RowGroup& rg) const noexcept
     return false;
 }
 
+bool SeqScanSource::AdvanceMorsel() {
+    while (true) {
+        const size_t m = morsel_state_->next_morsel.fetch_add(1, std::memory_order_relaxed);
+        if (m >= total_morsels_) {
+            return false;
+        }
+        const size_t rg_idx = m / morsels_per_rg_;
+        const size_t local_m = m % morsels_per_rg_;
+        const auto& rg = table_->GetRowGroup(rg_idx);
+        const size_t start = local_m * kMorselRows;
+        if (start >= rg.RowCount()) {
+            continue;
+        }
+        if (CanPruneRowGroup(rg)) {
+            if (local_m == 0) {
+                morsel_state_->row_groups_skipped.fetch_add(1, std::memory_order_relaxed);
+            }
+            continue;
+        }
+        cur_rg_ = rg_idx;
+        cur_row_ = start;
+        cur_morsel_end_ = std::min(start + kMorselRows, rg.RowCount());
+        return true;
+    }
+}
+
 bool SeqScanSource::NextChunk(vector::DataChunk& out) {
-    while (cur_rg_ < table_->RowGroupCount()) {
+    while (true) {
+        if (cur_row_ >= cur_morsel_end_) {
+            if (!AdvanceMorsel()) {
+                return false;
+            }
+        }
         const auto& rg = table_->GetRowGroup(cur_rg_);
-        if (cur_row_ == 0 && CanPruneRowGroup(rg)) {
-            ++row_groups_skipped_;
-            ++cur_rg_;
-            continue;
-        }
-        if (cur_row_ >= rg.RowCount()) {
-            ++cur_rg_;
-            cur_row_ = 0;
-            continue;
-        }
-        const size_t n = std::min(vector::kVectorSize, rg.RowCount() - cur_row_);
+        const size_t n = std::min(vector::kVectorSize, cur_morsel_end_ - cur_row_);
         rg.ReadChunk(cur_row_, n, col_indices_, out);
         cur_row_ += n;
         return true;
     }
-    return false;
 }
 
 // ============================================================================
@@ -318,9 +350,14 @@ bool SeqScanSource::NextChunk(vector::DataChunk& out) {
 FilterOperator::FilterOperator(const opt::ScalarExprPtr& predicate,
                                std::vector<opt::ColumnId> schema_cols,
                                std::vector<vector::DataType> schema_types)
-    : schema_cols_(std::move(schema_cols)),
+    : predicate_(predicate),
+      schema_cols_(std::move(schema_cols)),
       schema_types_(std::move(schema_types)),
       evaluator_(expr::CompiledExpr::Compile(predicate, schema_cols_, schema_types_)) {}
+
+std::unique_ptr<PushOperator> FilterOperator::Clone() const {
+    return std::make_unique<FilterOperator>(predicate_, schema_cols_, schema_types_);
+}
 
 void FilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {
     const size_t matched = evaluator_.EvaluateFilter(input, sel_);
@@ -342,13 +379,16 @@ void FilterOperator::Execute(vector::DataChunk& input, vector::DataChunk& output
 ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
                                  std::vector<vector::DataType> input_types,
                                  std::vector<opt::ColumnId> projected_cols)
-    : output_cols_(std::move(projected_cols)), is_expr_mode_(false) {
+    : input_cols_(std::move(input_cols)),
+      input_types_(std::move(input_types)),
+      output_cols_(std::move(projected_cols)),
+      is_expr_mode_(false) {
     passthrough_indices_.reserve(output_cols_.size());
     output_types_.reserve(output_cols_.size());
     for (opt::ColumnId cid : output_cols_) {
-        const size_t idx = FindColIndex(input_cols, cid);
+        const size_t idx = FindColIndex(input_cols_, cid);
         passthrough_indices_.push_back(idx);
-        output_types_.push_back(input_types[idx]);
+        output_types_.push_back(input_types_[idx]);
     }
 }
 
@@ -356,12 +396,17 @@ ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
                                  std::vector<vector::DataType> input_types,
                                  std::vector<opt::ScalarExprPtr> exprs,
                                  std::vector<opt::ColumnId> output_cols)
-    : output_cols_(std::move(output_cols)), is_expr_mode_(true) {
+    : input_cols_(std::move(input_cols)),
+      input_types_(std::move(input_types)),
+      output_cols_(std::move(output_cols)),
+      is_expr_mode_(true) {
     output_types_.reserve(exprs.size());
     expr_evaluators_.reserve(exprs.size());
     custom_fns_.resize(exprs.size());
+    items_.reserve(exprs.size());
     for (const auto& e : exprs) {
-        auto compiled = expr::CompiledExpr::Compile(e, input_cols, input_types);
+        items_.push_back({e, nullptr, vector::DataType::kFloat64});
+        auto compiled = expr::CompiledExpr::Compile(e, input_cols_, input_types_);
         output_types_.push_back(compiled.ResultType());
         expr_evaluators_.emplace_back(std::in_place, std::move(compiled));
     }
@@ -371,22 +416,33 @@ ProjectOperator::ProjectOperator(std::vector<opt::ColumnId> input_cols,
                                  std::vector<vector::DataType> input_types,
                                  std::vector<ExprOrCustom> items,
                                  std::vector<opt::ColumnId> output_cols)
-    : output_cols_(std::move(output_cols)), is_expr_mode_(true) {
-    output_types_.reserve(items.size());
-    expr_evaluators_.reserve(items.size());
-    custom_fns_.reserve(items.size());
-    for (auto& item : items) {
+    : input_cols_(std::move(input_cols)),
+      input_types_(std::move(input_types)),
+      output_cols_(std::move(output_cols)),
+      items_(std::move(items)),
+      is_expr_mode_(true) {
+    output_types_.reserve(items_.size());
+    expr_evaluators_.reserve(items_.size());
+    custom_fns_.reserve(items_.size());
+    for (auto& item : items_) {
         if (item.custom_fn) {
             output_types_.push_back(item.custom_type);
             expr_evaluators_.push_back(std::nullopt);
-            custom_fns_.push_back(std::move(item.custom_fn));
+            custom_fns_.push_back(item.custom_fn);
         } else {
-            auto compiled = expr::CompiledExpr::Compile(item.expr, input_cols, input_types);
+            auto compiled = expr::CompiledExpr::Compile(item.expr, input_cols_, input_types_);
             output_types_.push_back(compiled.ResultType());
             expr_evaluators_.emplace_back(std::in_place, std::move(compiled));
             custom_fns_.push_back(nullptr);
         }
     }
+}
+
+std::unique_ptr<PushOperator> ProjectOperator::Clone() const {
+    if (!is_expr_mode_) {
+        return std::make_unique<ProjectOperator>(input_cols_, input_types_, output_cols_);
+    }
+    return std::make_unique<ProjectOperator>(input_cols_, input_types_, items_, output_cols_);
 }
 
 void ProjectOperator::Execute(vector::DataChunk& input, vector::DataChunk& output) {
@@ -423,9 +479,10 @@ HashAggregateSink::HashAggregateSink(std::vector<opt::ColumnId> input_cols,
                                      std::vector<opt::AggExpr> agg_exprs)
     : input_cols_(std::move(input_cols)),
       input_types_(std::move(input_types)),
+      group_by_cols_(std::move(group_by_cols)),
       agg_exprs_(std::move(agg_exprs)),
       string_arena_(std::make_shared<std::pmr::monotonic_buffer_resource>(64 * 1024)) {
-    for (opt::ColumnId g : group_by_cols) {
+    for (opt::ColumnId g : group_by_cols_) {
         const size_t idx = FindColIndex(input_cols_, g);
         group_col_indices_.push_back(idx);
         output_cols_.push_back(g);
@@ -511,6 +568,42 @@ void HashAggregateSink::Consume(vector::DataChunk& input) {
             const size_t col_idx = agg_input_indices_[a];
             UpdateAggState(aggs[a], agg_exprs_[a].func, input_types_[col_idx],
                            input.Column(col_idx).GetValue(r));
+        }
+    }
+}
+
+std::unique_ptr<SinkOperator> HashAggregateSink::CreateLocalSink() const {
+    return std::make_unique<HashAggregateSink>(input_cols_, input_types_, group_by_cols_,
+                                               agg_exprs_);
+}
+
+void HashAggregateSink::MergeLocalSink(SinkOperator& local) {
+    auto& other = static_cast<HashAggregateSink&>(local);
+    for (const auto& og : other.groups_) {
+        const size_t gidx = FindOrInsertGroup(og.hash, og.keys);
+        auto& dst_aggs = groups_[gidx].aggs;
+        for (size_t a = 0; a < agg_exprs_.size(); ++a) {
+            const auto& src = og.aggs[a];
+            auto& dst = dst_aggs[a];
+            if (src.count == 0) continue;
+            dst.count += src.count;
+            if (!src.has_val) continue;
+            if (!dst.has_val) {
+                dst.has_val = true;
+                dst.sum_i64 = src.sum_i64;
+                dst.sum_f64 = src.sum_f64;
+                dst.min_i64 = src.min_i64;
+                dst.max_i64 = src.max_i64;
+                dst.min_f64 = src.min_f64;
+                dst.max_f64 = src.max_f64;
+            } else {
+                dst.sum_i64 += src.sum_i64;
+                dst.sum_f64 += src.sum_f64;
+                dst.min_i64 = std::min(dst.min_i64, src.min_i64);
+                dst.max_i64 = std::max(dst.max_i64, src.max_i64);
+                dst.min_f64 = std::min(dst.min_f64, src.min_f64);
+                dst.max_f64 = std::max(dst.max_f64, src.max_f64);
+            }
         }
     }
 }
@@ -649,11 +742,25 @@ SortSink::SortSink(std::vector<opt::ColumnId> input_cols, std::vector<vector::Da
                    std::vector<opt::SortKey> sort_keys)
     : output_cols_(std::move(input_cols)),
       output_types_(std::move(input_types)),
+      sort_keys_(std::move(sort_keys)),
       string_arena_(std::make_shared<std::pmr::monotonic_buffer_resource>(64 * 1024)) {
-    for (const auto& sk : sort_keys) {
+    for (const auto& sk : sort_keys_) {
         sort_col_indices_.push_back(FindColIndex(output_cols_, sk.column_id));
         sort_ascending_.push_back(sk.ascending);
     }
+}
+
+std::unique_ptr<SinkOperator> SortSink::CreateLocalSink() const {
+    return std::make_unique<SortSink>(output_cols_, output_types_, sort_keys_);
+}
+
+void SortSink::MergeLocalSink(SinkOperator& local) {
+    auto& other = static_cast<SortSink&>(local);
+    if (other.rows_.empty()) return;
+    extra_arenas_.push_back(other.string_arena_);
+    rows_.insert(rows_.end(), std::make_move_iterator(other.rows_.begin()),
+                 std::make_move_iterator(other.rows_.end()));
+    other.rows_.clear();
 }
 
 void SortSink::Consume(vector::DataChunk& input) {
@@ -691,7 +798,7 @@ void SortSink::Finalize() {
 
 std::unique_ptr<SourceOperator> SortSink::CreateSource() {
     return std::make_unique<MaterializedRowsSource>(
-        output_cols_, output_types_, std::move(rows_), string_arena_);
+        output_cols_, output_types_, std::move(rows_), string_arena_, std::move(extra_arenas_));
 }
 
 }  // namespace vec::exec

@@ -52,7 +52,8 @@ SqlExecutionResult QueryEngine::ExecuteSql(std::string_view sql) const {
     res.column_names = std::move(bound.output_names);
     res.explain_text = exec::ExplainPlan(catalog_, bound.logical_plan, opt_res.best_plan);
     res.result =
-        exec::ExecutePlan(catalog_, opt_res.best_plan, bound.limit, BuildHooks(bound));
+        exec::ExecutePlan(catalog_, opt_res.best_plan, bound.limit, BuildHooks(bound),
+                          num_threads_);
     return res;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -27,9 +28,17 @@ struct ZoneMapPredicate {
 /// Morsel/row-group sequential scan with projection pushdown and ZoneMap pruning.
 class SeqScanSource final : public SourceOperator {
 public:
+    static constexpr size_t kMorselRows = 16384;
+
+    struct MorselState {
+        std::atomic<size_t> next_morsel{0};
+        std::atomic<size_t> row_groups_skipped{0};
+    };
+
     SeqScanSource(std::shared_ptr<storage::Table> table, std::vector<size_t> col_indices,
                   std::vector<opt::ColumnId> output_cols,
-                  std::vector<ZoneMapPredicate> zone_predicates = {});
+                  std::vector<ZoneMapPredicate> zone_predicates = {},
+                  std::shared_ptr<MorselState> shared_state = nullptr);
 
     const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
         return output_cols_;
@@ -39,20 +48,29 @@ public:
     }
     bool NextChunk(vector::DataChunk& out) override;
 
-    size_t RowGroupsSkipped() const noexcept { return row_groups_skipped_; }
+    bool SupportsParallel() const noexcept override { return true; }
+    std::unique_ptr<SourceOperator> CreateWorkerSource() override;
+
+    size_t RowGroupsSkipped() const noexcept {
+        return morsel_state_->row_groups_skipped.load(std::memory_order_relaxed);
+    }
 
 private:
     bool CanPruneRowGroup(const storage::RowGroup& rg) const noexcept;
+    bool AdvanceMorsel();
 
     std::shared_ptr<storage::Table> table_;
     std::vector<size_t> col_indices_;
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;
     std::vector<ZoneMapPredicate> zone_predicates_;
+    std::shared_ptr<MorselState> morsel_state_;
 
+    size_t morsels_per_rg_{1};
+    size_t total_morsels_{0};
     size_t cur_rg_{0};
     size_t cur_row_{0};
-    size_t row_groups_skipped_{0};
+    size_t cur_morsel_end_{0};
 };
 
 /// Zero-copy SIMD Filter operator producing/intersecting a SelectionVector.
@@ -68,8 +86,10 @@ public:
         return schema_types_;
     }
     void Execute(vector::DataChunk& input, vector::DataChunk& output) override;
+    std::unique_ptr<PushOperator> Clone() const override;
 
 private:
+    opt::ScalarExprPtr predicate_;
     std::vector<opt::ColumnId> schema_cols_;
     std::vector<vector::DataType> schema_types_;
     expr::ExprEvaluator evaluator_;
@@ -111,11 +131,15 @@ public:
         return output_types_;
     }
     void Execute(vector::DataChunk& input, vector::DataChunk& output) override;
+    std::unique_ptr<PushOperator> Clone() const override;
 
 private:
+    std::vector<opt::ColumnId> input_cols_;
+    std::vector<vector::DataType> input_types_;
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;
     std::vector<size_t> passthrough_indices_;
+    std::vector<ExprOrCustom> items_;
     std::vector<std::optional<expr::ExprEvaluator>> expr_evaluators_;
     std::vector<CustomEvalFn> custom_fns_;
     bool is_expr_mode_{false};
@@ -133,6 +157,10 @@ public:
     void Consume(vector::DataChunk& input) override;
     void Finalize() override;
     std::unique_ptr<SourceOperator> CreateSource() override;
+
+    bool SupportsParallel() const noexcept override { return true; }
+    std::unique_ptr<SinkOperator> CreateLocalSink() const override;
+    void MergeLocalSink(SinkOperator& local) override;
 
     const std::vector<opt::ColumnId>& OutputColumns() const noexcept { return output_cols_; }
     const std::vector<vector::DataType>& OutputTypes() const noexcept { return output_types_; }
@@ -162,6 +190,7 @@ private:
 
     std::vector<opt::ColumnId> input_cols_;
     std::vector<vector::DataType> input_types_;
+    std::vector<opt::ColumnId> group_by_cols_;
     std::vector<size_t> group_col_indices_;
     std::vector<opt::AggExpr> agg_exprs_;
     std::vector<size_t> agg_input_indices_;
@@ -230,15 +259,21 @@ public:
     void Finalize() override;
     std::unique_ptr<SourceOperator> CreateSource() override;
 
+    bool SupportsParallel() const noexcept override { return true; }
+    std::unique_ptr<SinkOperator> CreateLocalSink() const override;
+    void MergeLocalSink(SinkOperator& local) override;
+
 private:
     std::vector<opt::ColumnId> output_cols_;
     std::vector<vector::DataType> output_types_;
+    std::vector<opt::SortKey> sort_keys_;
     std::vector<size_t> sort_col_indices_;
     std::vector<bool> sort_ascending_;
 
     // Materialized rows for sorting
     std::vector<std::vector<vector::ScalarValue>> rows_;
     std::shared_ptr<std::pmr::monotonic_buffer_resource> string_arena_;
+    std::vector<std::shared_ptr<std::pmr::monotonic_buffer_resource>> extra_arenas_;
 };
 
 }  // namespace vec::exec

@@ -565,10 +565,11 @@ PlanLowerer::LoweredPlan PlanLowerer::Lower(const opt::PhysicalPlanNodePtr& phys
 QueryResult ExecutePlan(const catalog::Catalog& catalog,
                         const opt::PhysicalPlanNodePtr& physical_plan,
                         std::optional<size_t> limit,
-                        const LoweringHooks& hooks) {
+                        const LoweringHooks& hooks,
+                        size_t num_threads) {
     PlanLowerer lowerer(catalog);
     auto lowered = lowerer.Lower(physical_plan, limit, hooks);
-    PipelineExecutor::Execute(lowered.root_pipeline, lowered.collector.get());
+    PipelineExecutor::Execute(lowered.root_pipeline, lowered.collector.get(), num_threads);
     return lowered.collector->TakeResult();
 }
 

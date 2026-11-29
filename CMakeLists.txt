@@ -56,6 +56,7 @@ add_library(libvec
     src/expr/simd_ops.cpp
     src/expr/expr_evaluator.cpp
     src/exec/pipeline.cpp
+    src/exec/thread_pool.cpp
     src/exec/operators.cpp
     src/exec/join_operators.cpp
     src/exec/plan_lowering.cpp
