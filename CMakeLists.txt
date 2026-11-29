@@ -52,7 +52,8 @@ add_library(libvec
     src/storage/table.cpp
     src/storage/loader.cpp
     src/storage/stats.cpp
-    src/expr/expr_stub.cpp
+    src/expr/simd_ops.cpp
+    src/expr/expr_evaluator.cpp
     src/exec/exec_stub.cpp
     src/sql/sql_stub.cpp
 )

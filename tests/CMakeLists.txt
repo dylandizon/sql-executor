@@ -2,6 +2,7 @@ add_executable(vec_tests
     test_libopt_smoke.cpp
     test_vector_model.cpp
     test_storage_catalog.cpp
+    test_simd_expr.cpp
 )
 
 target_link_libraries(vec_tests

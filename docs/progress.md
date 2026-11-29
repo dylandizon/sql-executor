@@ -41,3 +41,19 @@
 
 ### Open Issues / Notes
 - `tpch-dbgen` and `duckdb` binaries are not preinstalled in WSL Ubuntu (`python3` + `sqlite3` 3.45.1 are available); loader/stats tests use generated TPC-H `.tbl` files. SF=0.01/0.1 `dbgen` oracle verification will be hooked up when `dbgen` data is generated/provided.
+
+---
+
+## Milestone 4: SIMD Expression Engine
+**Status:** Complete
+
+### Completed
+- Implemented `simd_ops.hpp` / `simd_ops.cpp` with Scalar, AVX2, and AVX-512 backends plus runtime CPUID dispatch (`DetectCpuBackend`, `ActiveBackend`, `SetForcedBackend`).
+- Implemented branchless `SelectionVector` compaction (`kMask4Table`) for `INT64`/`FLOAT64` comparisons, SIMD `+ - * /` arithmetic, bit-identical Murmur3-style 64-bit hashing, and `SUM`/`MIN`/`MAX`/`COUNT` reductions.
+- Implemented `CompiledExpr` and `ExprEvaluator` (`Evaluate` and `EvaluateFilter`) supporting `ColumnRefExpr`, `LiteralExpr`, `ComparisonExpr`, `LogicalBoolExpr` (3-valued SQL logic), `BinaryArithExpr` (with null-mask propagation and `INT64`->`FLOAT64` promotion), and `IsNullExpr`.
+- Added randomized differential tests in `tests/test_simd_expr.cpp` and Google Benchmark microbenchmarks (`Scalar` vs `AVX2` vs `AVX-512`) in `bench/bench_simd.cpp`.
+
+### Benchmark Notes (Release `-O3 -march=native`, 1,024-row chunks)
+- `BM_FilterCompareInt64`: Scalar `2343 ns` -> AVX2 `413 ns` (**5.67x** speedup), AVX-512 `370 ns` (**6.33x** speedup).
+- `BM_ProjectArithFloat64`: Scalar `324 ns`, AVX2 `336 ns`, AVX-512 `212 ns` (**1.53x** over scalar). Note: under `-O3 -march=native`, GCC auto-vectorizes the `ArithFloat64_Scalar` loop with AVX-512/AVX2 instructions, so the "Scalar" baseline in release builds is already compiler-vectorized.
+- `BM_HashInt64`: Scalar `790 ns`, AVX2 `1132 ns` (32-bit `mul_epu32` emulation), AVX-512 `575 ns` (**1.37x** via native `_mm512_mullo_epi64`).
