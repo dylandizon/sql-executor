@@ -43,7 +43,9 @@ FetchContent_MakeAvailable(googletest googlebenchmark sql_optimizer)
 # Core execution engine library
 add_library(libvec
     src/catalog/catalog_bridge.cpp
-    src/vector/vector_stub.cpp
+    src/vector/memory.cpp
+    src/vector/column_vector.cpp
+    src/vector/data_chunk.cpp
     src/storage/storage_stub.cpp
     src/expr/expr_stub.cpp
     src/exec/exec_stub.cpp
