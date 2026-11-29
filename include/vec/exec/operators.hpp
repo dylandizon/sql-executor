@@ -1,0 +1,228 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "opt/catalog/catalog.hpp"
+#include "opt/common/types.hpp"
+#include "opt/ir/operators.hpp"
+#include "opt/ir/scalar_expr.hpp"
+#include "vec/exec/pipeline.hpp"
+#include "vec/expr/expr_evaluator.hpp"
+#include "vec/storage/table.hpp"
+
+namespace vec::exec {
+
+/// Simple range predicate extracted for RowGroup ZoneMap pruning during SeqScan.
+struct ZoneMapPredicate {
+    size_t table_col_idx{0};
+    opt::CompOp op{opt::CompOp::kEq};
+    vector::ScalarValue literal;
+};
+
+/// Morsel/row-group sequential scan with projection pushdown and ZoneMap pruning.
+class SeqScanSource final : public SourceOperator {
+public:
+    SeqScanSource(std::shared_ptr<storage::Table> table, std::vector<size_t> col_indices,
+                  std::vector<opt::ColumnId> output_cols,
+                  std::vector<ZoneMapPredicate> zone_predicates = {});
+
+    const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
+        return output_cols_;
+    }
+    const std::vector<vector::DataType>& OutputTypes() const noexcept override {
+        return output_types_;
+    }
+    bool NextChunk(vector::DataChunk& out) override;
+
+    size_t RowGroupsSkipped() const noexcept { return row_groups_skipped_; }
+
+private:
+    bool CanPruneRowGroup(const storage::RowGroup& rg) const noexcept;
+
+    std::shared_ptr<storage::Table> table_;
+    std::vector<size_t> col_indices_;
+    std::vector<opt::ColumnId> output_cols_;
+    std::vector<vector::DataType> output_types_;
+    std::vector<ZoneMapPredicate> zone_predicates_;
+
+    size_t cur_rg_{0};
+    size_t cur_row_{0};
+    size_t row_groups_skipped_{0};
+};
+
+/// Zero-copy SIMD Filter operator producing/intersecting a SelectionVector.
+class FilterOperator final : public PushOperator {
+public:
+    FilterOperator(const opt::ScalarExprPtr& predicate, std::vector<opt::ColumnId> schema_cols,
+                   std::vector<vector::DataType> schema_types);
+
+    const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
+        return schema_cols_;
+    }
+    const std::vector<vector::DataType>& OutputTypes() const noexcept override {
+        return schema_types_;
+    }
+    void Execute(vector::DataChunk& input, vector::DataChunk& output) override;
+
+private:
+    std::vector<opt::ColumnId> schema_cols_;
+    std::vector<vector::DataType> schema_types_;
+    expr::ExprEvaluator evaluator_;
+    vector::SelectionVector sel_;
+};
+
+/// Projection operator supporting column pass-through and computed ScalarExprs.
+class ProjectOperator final : public PushOperator {
+public:
+    /// Column-ID pass-through projection (used for opt::Project).
+    ProjectOperator(std::vector<opt::ColumnId> input_cols,
+                    std::vector<vector::DataType> input_types,
+                    std::vector<opt::ColumnId> projected_cols);
+
+    /// Expression-list projection (for computed projections).
+    ProjectOperator(std::vector<opt::ColumnId> input_cols,
+                    std::vector<vector::DataType> input_types,
+                    std::vector<opt::ScalarExprPtr> exprs,
+                    std::vector<opt::ColumnId> output_cols);
+
+    const std::vector<opt::ColumnId>& OutputColumns() const noexcept override {
+        return output_cols_;
+    }
+    const std::vector<vector::DataType>& OutputTypes() const noexcept override {
+        return output_types_;
+    }
+    void Execute(vector::DataChunk& input, vector::DataChunk& output) override;
+
+private:
+    std::vector<opt::ColumnId> output_cols_;
+    std::vector<vector::DataType> output_types_;
+    std::vector<size_t> passthrough_indices_;
+    std::vector<expr::ExprEvaluator> expr_evaluators_;
+    bool is_expr_mode_{false};
+};
+
+/// Blocking HashAggregate sink supporting COUNT, SUM, MIN, MAX, AVG over 0+ group keys.
+class HashAggregateSink final : public SinkOperator,
+                                public std::enable_shared_from_this<HashAggregateSink> {
+public:
+    HashAggregateSink(std::vector<opt::ColumnId> input_cols,
+                      std::vector<vector::DataType> input_types,
+                      std::vector<opt::ColumnId> group_by_cols,
+                      std::vector<opt::AggExpr> agg_exprs);
+
+    void Consume(vector::DataChunk& input) override;
+    void Finalize() override;
+    std::unique_ptr<SourceOperator> CreateSource() override;
+
+    const std::vector<opt::ColumnId>& OutputColumns() const noexcept { return output_cols_; }
+    const std::vector<vector::DataType>& OutputTypes() const noexcept { return output_types_; }
+
+private:
+    friend class HashAggregateSource;
+
+    struct AggState {
+        int64_t count{0};
+        int64_t sum_i64{0};
+        double sum_f64{0.0};
+        int64_t min_i64{0};
+        int64_t max_i64{0};
+        double min_f64{0.0};
+        double max_f64{0.0};
+        bool has_val{false};
+    };
+
+    struct GroupEntry {
+        uint64_t hash{0};
+        std::vector<vector::ScalarValue> keys;
+        std::vector<AggState> aggs;
+    };
+
+    size_t FindOrInsertGroup(uint64_t hash, const std::vector<vector::ScalarValue>& keys);
+    void Rehash(size_t new_cap);
+
+    std::vector<opt::ColumnId> input_cols_;
+    std::vector<vector::DataType> input_types_;
+    std::vector<size_t> group_col_indices_;
+    std::vector<opt::AggExpr> agg_exprs_;
+    std::vector<size_t> agg_input_indices_;
+
+    std::vector<opt::ColumnId> output_cols_;
+    std::vector<vector::DataType> output_types_;
+
+    std::vector<GroupEntry> groups_;
+    std::vector<size_t> hash_slots_;  // SIZE_MAX = empty
+    std::shared_ptr<std::pmr::monotonic_buffer_resource> string_arena_;
+};
+
+/// Streaming Aggregate sink (assumes input is sorted on group_by_cols).
+class StreamAggregateSink final : public SinkOperator {
+public:
+    StreamAggregateSink(std::vector<opt::ColumnId> input_cols,
+                        std::vector<vector::DataType> input_types,
+                        std::vector<opt::ColumnId> group_by_cols,
+                        std::vector<opt::AggExpr> agg_exprs);
+
+    void Consume(vector::DataChunk& input) override;
+    void Finalize() override;
+    std::unique_ptr<SourceOperator> CreateSource() override;
+
+private:
+    // Delegates to HashAggregateSink-compatible state per contiguous group run.
+    struct AggState {
+        int64_t count{0};
+        int64_t sum_i64{0};
+        double sum_f64{0.0};
+        int64_t min_i64{0};
+        int64_t max_i64{0};
+        double min_f64{0.0};
+        double max_f64{0.0};
+        bool has_val{false};
+    };
+
+    struct GroupRow {
+        std::vector<vector::ScalarValue> keys;
+        std::vector<AggState> aggs;
+    };
+
+    void FlushCurrentGroup();
+
+    std::vector<size_t> group_col_indices_;
+    std::vector<vector::DataType> input_types_;
+    std::vector<opt::AggExpr> agg_exprs_;
+    std::vector<size_t> agg_input_indices_;
+
+    std::vector<opt::ColumnId> output_cols_;
+    std::vector<vector::DataType> output_types_;
+
+    bool has_current_{false};
+    GroupRow current_;
+    std::vector<GroupRow> completed_;
+    std::shared_ptr<std::pmr::monotonic_buffer_resource> string_arena_;
+};
+
+/// Blocking Sort sink buffering chunks and sorting by `sort_keys`.
+class SortSink final : public SinkOperator {
+public:
+    SortSink(std::vector<opt::ColumnId> input_cols, std::vector<vector::DataType> input_types,
+             std::vector<opt::SortKey> sort_keys);
+
+    void Consume(vector::DataChunk& input) override;
+    void Finalize() override;
+    std::unique_ptr<SourceOperator> CreateSource() override;
+
+private:
+    std::vector<opt::ColumnId> output_cols_;
+    std::vector<vector::DataType> output_types_;
+    std::vector<size_t> sort_col_indices_;
+    std::vector<bool> sort_ascending_;
+
+    // Materialized rows for sorting
+    std::vector<std::vector<vector::ScalarValue>> rows_;
+    std::shared_ptr<std::pmr::monotonic_buffer_resource> string_arena_;
+};
+
+}  // namespace vec::exec

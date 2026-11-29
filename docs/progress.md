@@ -57,3 +57,14 @@
 - `BM_FilterCompareInt64`: Scalar `2343 ns` -> AVX2 `413 ns` (**5.67x** speedup), AVX-512 `370 ns` (**6.33x** speedup).
 - `BM_ProjectArithFloat64`: Scalar `324 ns`, AVX2 `336 ns`, AVX-512 `212 ns` (**1.53x** over scalar). Note: under `-O3 -march=native`, GCC auto-vectorizes the `ArithFloat64_Scalar` loop with AVX-512/AVX2 instructions, so the "Scalar" baseline in release builds is already compiler-vectorized.
 - `BM_HashInt64`: Scalar `790 ns`, AVX2 `1132 ns` (32-bit `mul_epu32` emulation), AVX-512 `575 ns` (**1.37x** via native `_mm512_mullo_epi64`).
+
+---
+
+## Milestone 5: Push-Based Operators & Plan Lowering
+**Status:** Complete (pending final verification)
+
+### Completed
+- Implemented push-based `SourceOperator`, `PushOperator`, `SinkOperator`, `ResultCollectorSink` (with `LIMIT`), `Pipeline`, and single-threaded `PipelineExecutor` in `include/vec/exec/pipeline.hpp` and `src/exec/pipeline.cpp`.
+- Implemented `SeqScanSource` (with projection pushdown and `ZoneMap` row-group pruning), `FilterOperator`, `ProjectOperator` (pass-through and expression modes), `HashAggregateSink`, `StreamAggregateSink`, and `SortSink` in `include/vec/exec/operators.hpp` and `src/exec/operators.cpp`.
+- Implemented `PlanLowerer` (`std::visit` over `opt::PhysicalOp`, fusing `Filter->SeqScan` zone-map predicates), `ExecutePlan`, and `ExplainPlan` in `include/vec/exec/plan_lowering.hpp` and `src/exec/plan_lowering.cpp`.
+- Added end-to-end tests through `libopt` in `tests/test_pipeline_exec.cpp`.

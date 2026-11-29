@@ -54,7 +54,9 @@ add_library(libvec
     src/storage/stats.cpp
     src/expr/simd_ops.cpp
     src/expr/expr_evaluator.cpp
-    src/exec/exec_stub.cpp
+    src/exec/pipeline.cpp
+    src/exec/operators.cpp
+    src/exec/plan_lowering.cpp
     src/sql/sql_stub.cpp
 )
 
