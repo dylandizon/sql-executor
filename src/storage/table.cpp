@@ -234,6 +234,60 @@ void RowGroup::ReadChunk(size_t start_row, size_t count, const std::vector<size_
     out.SetCardinality(count);
 }
 
+void RowGroup::ReadSelectedColumn(size_t start_row, size_t col_idx,
+                                  const vector::SelectionVector& sel, size_t sel_count,
+                                  vector::ColumnVector& dst) const {
+    const auto& src = columns_[col_idx];
+    dst.Reset();
+    if (sel_count == 0) return;
+
+    const size_t elem_size = vector::DataTypeSize(src.type);
+    const std::byte* src_bytes = src.buffer.Data() + start_row * elem_size;
+    std::byte* dst_bytes = dst.MutableRawData();
+    const uint16_t* indices = sel.Data();
+
+    if (src.validity.IsAllValid()) {
+        dst.Validity().SetAllValid();
+        switch (elem_size) {
+            case 8: {
+                const auto* s = reinterpret_cast<const uint64_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint64_t*>(dst_bytes);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            case 16: {
+                const auto* s = reinterpret_cast<const vector::StringView*>(src_bytes);
+                auto* d = reinterpret_cast<vector::StringView*>(dst_bytes);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            case 1: {
+                const auto* s = reinterpret_cast<const uint8_t*>(src_bytes);
+                auto* d = reinterpret_cast<uint8_t*>(dst_bytes);
+                for (size_t i = 0; i < sel_count; ++i) d[i] = s[indices[i]];
+                break;
+            }
+            default: {
+                for (size_t i = 0; i < sel_count; ++i) {
+                    std::memcpy(dst_bytes + i * elem_size,
+                                src_bytes + static_cast<size_t>(indices[i]) * elem_size, elem_size);
+                }
+                break;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < sel_count; ++i) {
+            const uint16_t row_off = indices[i];
+            if (!src.validity.IsValid(start_row + row_off)) {
+                dst.Validity().SetInvalid(i);
+            } else {
+                std::memcpy(dst_bytes + i * elem_size,
+                            src_bytes + static_cast<size_t>(row_off) * elem_size, elem_size);
+            }
+        }
+    }
+}
+
 Table::Table(TableSchema schema) : schema_(std::move(schema)) {}
 
 void Table::AppendRowGroup(std::unique_ptr<RowGroup> rg) {

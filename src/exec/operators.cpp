@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -246,6 +247,9 @@ std::unique_ptr<SourceOperator> SeqScanSource::CreateWorkerSource() {
     auto w = std::make_unique<SeqScanSource>(table_, col_indices_, output_cols_, zone_predicates_,
                                              morsel_state_);
     w->SetMetrics(metrics_);
+    if (late_pred_) {
+        w->SetLateMaterializationFilter(late_pred_, filter_metrics_);
+    }
     return w;
 }
 
@@ -336,6 +340,77 @@ bool SeqScanSource::AdvanceMorsel() {
     }
 }
 
+namespace {
+
+void CollectPredicateColumns(const opt::ScalarExprPtr& expr, std::vector<opt::ColumnId>& out) {
+    if (!expr) return;
+    std::visit(
+        [&](const auto& node) {
+            using T = std::decay_t<decltype(node)>;
+            if constexpr (std::is_same_v<T, opt::ColumnRefExpr>) {
+                if (std::find(out.begin(), out.end(), node.column_id) == out.end()) {
+                    out.push_back(node.column_id);
+                }
+            } else if constexpr (std::is_same_v<T, opt::ComparisonExpr>) {
+                CollectPredicateColumns(node.left, out);
+                CollectPredicateColumns(node.right, out);
+            } else if constexpr (std::is_same_v<T, opt::LogicalBoolExpr>) {
+                CollectPredicateColumns(node.left, out);
+                CollectPredicateColumns(node.right, out);
+            } else if constexpr (std::is_same_v<T, opt::BinaryArithExpr>) {
+                CollectPredicateColumns(node.left, out);
+                CollectPredicateColumns(node.right, out);
+            } else if constexpr (std::is_same_v<T, opt::IsNullExpr>) {
+                CollectPredicateColumns(node.child, out);
+            }
+        },
+        expr->node);
+}
+
+}  // namespace
+
+bool SeqScanSource::SetLateMaterializationFilter(
+    opt::ScalarExprPtr predicate, std::shared_ptr<OperatorMetrics> filter_metrics) {
+    if (!predicate) return false;
+    std::vector<opt::ColumnId> ref_cols;
+    CollectPredicateColumns(predicate, ref_cols);
+    if (ref_cols.empty()) return false;
+
+    std::vector<size_t> p_pos;
+    std::vector<size_t> p_col_idx;
+    std::vector<size_t> pay_pos;
+    std::vector<opt::ColumnId> pred_schema_cols;
+    std::vector<vector::DataType> pred_schema_types;
+
+    for (size_t pos = 0; pos < output_cols_.size(); ++pos) {
+        const bool in_pred =
+            std::find(ref_cols.begin(), ref_cols.end(), output_cols_[pos]) != ref_cols.end();
+        if (in_pred) {
+            p_pos.push_back(pos);
+            p_col_idx.push_back(col_indices_[pos]);
+            pred_schema_cols.push_back(output_cols_[pos]);
+            pred_schema_types.push_back(output_types_[pos]);
+        } else {
+            pay_pos.push_back(pos);
+        }
+    }
+
+    // Only beneficial when there are payload columns to defer, and all predicate cols exist
+    if (pay_pos.empty() || pred_schema_cols.size() != ref_cols.size()) {
+        return false;
+    }
+
+    late_pred_ = std::move(predicate);
+    filter_metrics_ = std::move(filter_metrics);
+    pred_positions_ = std::move(p_pos);
+    pred_col_indices_ = std::move(p_col_idx);
+    payload_positions_ = std::move(pay_pos);
+    late_eval_ = std::make_unique<expr::ExprEvaluator>(
+        expr::CompiledExpr::Compile(late_pred_, pred_schema_cols, pred_schema_types));
+    pred_chunk_.Initialize(pred_schema_types);
+    return true;
+}
+
 bool SeqScanSource::NextChunk(vector::DataChunk& out) {
     while (true) {
         if (cur_row_ >= cur_morsel_end_) {
@@ -345,7 +420,50 @@ bool SeqScanSource::NextChunk(vector::DataChunk& out) {
         }
         const auto& rg = table_->GetRowGroup(cur_rg_);
         const size_t n = std::min(vector::kVectorSize, cur_morsel_end_ - cur_row_);
-        rg.ReadChunk(cur_row_, n, col_indices_, out);
+
+        if (!late_eval_) {
+            rg.ReadChunk(cur_row_, n, col_indices_, out);
+            cur_row_ += n;
+            return true;
+        }
+
+        // Late materialization path: read & evaluate predicate columns first
+        pred_chunk_.Reset();
+        rg.ReadChunk(cur_row_, n, pred_col_indices_, pred_chunk_);
+
+        const auto ft0 = filter_metrics_ ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
+        const size_t matched = late_eval_->EvaluateFilter(pred_chunk_, late_sel_);
+        if (filter_metrics_) {
+            const auto ft1 = std::chrono::steady_clock::now();
+            filter_metrics_->actual_rows.fetch_add(matched, std::memory_order_relaxed);
+            filter_metrics_->wall_time_ns.fetch_add(
+                static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(ft1 - ft0).count()),
+                std::memory_order_relaxed);
+        }
+
+        if (matched == 0) {
+            if (metrics_) {
+                metrics_->actual_rows.fetch_add(n, std::memory_order_relaxed);
+            }
+            cur_row_ += n;
+            continue;
+        }
+        if (metrics_ && n > matched) {
+            metrics_->actual_rows.fetch_add(n - matched, std::memory_order_relaxed);
+        }
+
+        // Copy matching rows from already-read predicate columns
+        for (size_t i = 0; i < pred_positions_.size(); ++i) {
+            pred_chunk_.Column(i).CopyTo(out.Column(pred_positions_[i]), &late_sel_, matched);
+        }
+        // Materialize payload columns ONLY for matching row indices
+        for (size_t pos : payload_positions_) {
+            rg.ReadSelectedColumn(cur_row_, col_indices_[pos], late_sel_, matched,
+                                  out.Column(pos));
+        }
+        out.SetCardinality(matched);
         cur_row_ += n;
         return true;
     }

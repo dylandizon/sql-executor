@@ -16,7 +16,10 @@
 
 namespace vec::vector {
 
-inline constexpr size_t kVectorSize = 1024;
+#ifndef VEC_VECTOR_SIZE
+#define VEC_VECTOR_SIZE 1024
+#endif
+inline constexpr size_t kVectorSize = VEC_VECTOR_SIZE;
 inline constexpr size_t kCacheLineAlignment = 64;
 
 enum class DataType : uint8_t {

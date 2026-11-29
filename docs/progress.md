@@ -215,3 +215,16 @@
 - Added a branchless typed gather fast-path in `ColumnVector::Compact` (`src/vector/column_vector.cpp`) when `validity_.IsAllValid()` is true (`uint64_t` / `StringView` / `uint8_t`).
 - Added batched chunk-row hashing (`ComputeChunkRowHash`), zero-allocation probing (`ProbeChunkRowWithHash`), and lookahead `__builtin_prefetch` (`PrefetchSlot`) in `HashJoinBuildSink` / `HashJoinSource::NextChunk` (`include/vec/exec/join_operators.hpp`, `src/exec/join_operators.cpp`).
 - Verified `61/61` CTest tests pass in `release`; `BM_FilterCompareInt64/0` improved from `2864 ns` (`357.5 M/s`) to `1103 ns` (`1.01 G/s`, `2.6x` speedup), `BM_Filter/5` from `682 us` to `445 us`, and `BM_Filter/25` from `899 us` to `643 us`.
+
+---
+
+## Milestone 12.2: Late Materialization & Block-Size (`VECTOR_SIZE` / Row-Group) Tuning
+**Status:** Complete
+
+### Completed
+- Implemented `RowGroup::ReadSelectedColumn` (`include/vec/storage/table.hpp`, `src/storage/table.cpp`) with typed gather fast-paths and NULL-validity preservation.
+- Added `SeqScanSource::SetLateMaterializationFilter` (`include/vec/exec/operators.hpp`, `src/exec/operators.cpp`) and fused `Filter(SeqScan)` in `PlanLowerer` (`src/exec/plan_lowering.cpp`) to read predicate columns first and materialize payload columns only for matching rows while preserving `PlanProfile` telemetry.
+- Made `kVectorSize` (`VEC_VECTOR_SIZE`, default `1024`) and `kRowGroupSize` (`VEC_ROW_GROUP_SIZE`, default `65536`) configurable via CMake/compiler definitions and benchmarked `1024` vs. `2048` in `release`:
+  - Late materialization (`1024` / `65536`): `BM_Filter/45` improved from `1243 us` to `709 us` (`1.75x`), `Q1` from `9.12 ms` to `7.11 ms` (`1.28x`), and `Q6` from `4.24 ms` to `2.89 ms` (`1.47x`).
+  - `VEC_VECTOR_SIZE=2048` regressed (`BM_Filter/25`: `619 us` -> `1132 us`, `Q1`: `7.11 ms` -> `11.79 ms`) due to spilling the 48 KiB L1D cache; kept `kVectorSize=1024` and `kRowGroupSize=65536`.
+- Added unit tests in `tests/test_late_materialization.cpp`; verified `63/63` CTest tests pass in `release` and `LateMaterializationTest` passes in `release` and `asan-ubsan`.

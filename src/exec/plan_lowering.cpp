@@ -295,8 +295,10 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
             },
             [&](const opt::Filter& op) -> LoweredNode {
                 std::vector<ZoneMapPredicate> zone_preds;
+                bool child_is_seq_scan = false;
                 if (!node->children.empty()) {
                     if (const auto* scan = std::get_if<opt::SeqScan>(&node->children[0]->op)) {
+                        child_is_seq_scan = true;
                         ExtractZoneMapPredicates(op.predicate, catalog,
                                                  catalog.FromOptTableId(scan->table_id),
                                                  zone_preds);
@@ -304,6 +306,13 @@ LoweredNode LowerRecursive(const opt::PhysicalPlanNodePtr& node, const catalog::
                 }
                 auto child = LowerRecursive(node->children.at(0), catalog, needed_cols, zone_preds,
                                             hooks, profile, depth + 1);
+                if (child_is_seq_scan && child.pipeline->operators.empty()) {
+                    if (auto* seq = dynamic_cast<SeqScanSource*>(child.pipeline->source.get())) {
+                        if (seq->SetLateMaterializationFilter(op.predicate, metrics)) {
+                            return child;
+                        }
+                    }
+                }
                 auto flt = std::make_unique<FilterOperator>(op.predicate, child.cols, child.types);
                 flt->SetMetrics(metrics);
                 child.pipeline->operators.push_back(std::move(flt));
