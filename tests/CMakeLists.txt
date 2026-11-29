@@ -10,6 +10,7 @@ add_executable(vec_tests
     test_tpch_tier3.cpp
     test_telemetry.cpp
     test_plan_serializer.cpp
+    test_cli_benchmark.cpp
 )
 
 target_link_libraries(vec_tests

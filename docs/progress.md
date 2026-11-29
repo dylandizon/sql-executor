@@ -143,3 +143,13 @@
 - Implemented `SerializePhysicalPlanJson` and `DeserializePhysicalPlanJson` (`include/vec/exec/plan_serializer.hpp`, `src/exec/plan_serializer.cpp`) supporting all 10 `opt::PhysicalOp` variants, all `opt::ScalarExpr` nodes, `AggExpr`, `SortKey`, `output_names`, and `limit`.
 - Added `QueryEngine::DumpPlanJson` and `QueryEngine::ExecutePlanJson` (`include/vec/sql/engine.hpp`, `src/sql/engine.cpp`) for deterministic plan replay isolated from optimizer latency.
 - Added lossless round-trip and SQL replay tests in `tests/test_plan_serializer.cpp`.
+
+---
+
+## Milestone 10.3: Full CLI (`.explain_analyze`, `.benchmark tpch`, `.dump_plan`, `.replay_plan`)
+**Status:** Complete
+
+### Completed
+- Implemented `GetTpchQueries`, `RunTpchBenchmark`, and `FormatTpchBenchmarkTable` (`include/vec/sql/tpch_benchmark.hpp`, `src/sql/tpch_benchmark.cpp`) covering Q1, Q3, Q5, Q6, Q9, Q10, Q12, Q14, Q18, and Q19 with finite-output validation and aligned timing/sample output.
+- Extracted `CliRunner` (`include/vec/cli/cli_runner.hpp`, `src/cli/cli_runner.cpp`) and updated `vec-sql` (`src/cli/main.cpp`) with `.explain_analyze <sql>`, `.benchmark tpch`, `.dump_plan <file> <sql>`, and `.replay_plan <file>`.
+- Added end-to-end CLI and TPC-H benchmark tests in `tests/test_cli_benchmark.cpp` (`51/51` CTest tests passing across `asan-ubsan`, `tsan`, and `release`).
