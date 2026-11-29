@@ -40,17 +40,26 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(googletest googlebenchmark sql_optimizer)
 
+option(VEC_SQL_DECIMAL_AS_INT64 "Represent DECIMAL as scaled INT64 instead of FLOAT64" OFF)
+
 # Core execution engine library
 add_library(libvec
+    src/catalog/catalog.cpp
     src/catalog/catalog_bridge.cpp
     src/vector/memory.cpp
     src/vector/column_vector.cpp
     src/vector/data_chunk.cpp
-    src/storage/storage_stub.cpp
+    src/storage/table.cpp
+    src/storage/loader.cpp
+    src/storage/stats.cpp
     src/expr/expr_stub.cpp
     src/exec/exec_stub.cpp
     src/sql/sql_stub.cpp
 )
+
+if(VEC_SQL_DECIMAL_AS_INT64)
+    target_compile_definitions(libvec PUBLIC VEC_SQL_DECIMAL_AS_INT64)
+endif()
 
 target_include_directories(libvec
     PUBLIC
