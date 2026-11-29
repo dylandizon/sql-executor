@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "vec/calib/calibrator.hpp"
+#include "vec/calib/cost_fitter.hpp"
 #include "vec/sql/tpch_benchmark.hpp"
 #include "vec/storage/loader.hpp"
 
@@ -53,6 +54,7 @@ void CliRunner::PrintHelp(std::ostream& out) {
         << "  .replay_plan <file>      Load physical plan JSON from file and execute it\n"
         << "  .benchmark tpch          Run supported TPC-H queries and print timing table\n"
         << "  .calibrate               Run isolated operator calibration microbenchmarks\n"
+        << "  .calibrate_fit [<file>]  Run calibration, fit CostModel weights, emit JSON\n"
         << "  .threads <N>             Set worker thread count (0 = hardware_concurrency)\n"
         << "  .tables                  List registered tables and row counts\n"
         << "  .help                    Show this help message\n"
@@ -116,6 +118,26 @@ bool CliRunner::HandleLine(const std::string& raw, std::ostream& out) {
     if (line == ".calibrate") {
         auto samples = calib::RunCalibrationSweep();
         out << calib::FormatCalibrationTable(samples);
+        return true;
+    }
+    if (line == ".calibrate_fit" || line.rfind(".calibrate_fit ", 0) == 0) {
+        const std::string arg = (line.size() > 14) ? Trim(std::string_view(line).substr(15)) : "";
+        auto [file_path, extra] = SplitFirstArgAndRest(arg);
+        if (!extra.empty()) {
+            throw std::runtime_error("Usage: .calibrate_fit [<file>]");
+        }
+        auto samples = calib::RunCalibrationSweep();
+        auto fit = calib::FitCostWeights(samples);
+        const std::string json_str = calib::SerializeCostWeightsJson(fit.weights, &fit);
+        if (!file_path.empty()) {
+            std::ofstream ofs(file_path, std::ios::binary | std::ios::trunc);
+            if (!ofs) throw std::runtime_error("Failed to open output file: " + file_path);
+            ofs << json_str << "\n";
+            out << "Wrote calibrated CostModel JSON to " << file_path
+                << " (R^2=" << fit.r_squared << ")\n";
+        } else {
+            out << json_str << "\n";
+        }
         return true;
     }
     if (line.rfind(".dump_plan ", 0) == 0) {

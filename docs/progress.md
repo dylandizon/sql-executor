@@ -173,3 +173,13 @@
 - Implemented `RunCalibrationSweep` and `FormatCalibrationTable` (`include/vec/calib/calibrator.hpp`, `src/calib/calibrator.cpp`) sweeping all 9 costed physical operators (`SeqScan`, `IndexScan`, `Filter`, `HashJoin`, `SortMergeJoin`, `NestedLoopJoin`, `Sort`, `HashAggregate`, `StreamAggregate`) across varying cardinalities and selectivities using `PlanProfile` / `OperatorMetrics` telemetry.
 - Wired `--calibrate` and `.calibrate` into `vec-sql` (`src/cli/main.cpp`, `src/cli/cli_runner.cpp`).
 - Added unit tests in `tests/test_calibration.cpp` (`CalibrationTest.All9OperatorsSweepProducesStructuredSamples` and `CalibrationTest.CliDotCalibrateCommand`), passing in `release` and `asan-ubsan`.
+
+---
+
+## Milestone 11.2: Regression Fitting & `CostModel` Config Emission
+**Status:** Complete
+
+### Completed
+- Implemented `CostWeights`, `FitCostWeights`, `PredictSampleCost`, `SerializeCostWeightsJson`, and `DeserializeCostWeightsJson` (`include/vec/calib/cost_fitter.hpp`, `src/calib/cost_fitter.cpp`) using ordinary least-squares regression aligned with `libopt`'s 11 `CostModel` parameters.
+- Wired `.calibrate_fit [<file>]` into `CliRunner` (`src/cli/cli_runner.cpp`) to sweep, fit, and emit JSON `CostModel` configs.
+- Added unit tests in `tests/test_cost_fitter.cpp` (`CostFitterTest.SyntheticExactLinearRecovery`, `CostFitterTest.LiveCalibrationSweepAndJsonRoundTrip`, `CostFitterTest.CliCalibrateFitWritesJsonFile`), passing in `release` and `asan-ubsan`.
